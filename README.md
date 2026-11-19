@@ -1,0 +1,218 @@
+# GFeature Node.js Provider
+
+`@cloudcare/gfeature-node` is the Node.js OpenFeature Provider for the
+GFeature snapshot and OFREP contracts. Version `0.1.0-alpha.1` targets Node.js
+20+, `@openfeature/server-sdk` 1.22.x, OpenFeature specification 0.8.0,
+snapshot schema 1, evaluator 1, and integrity 1.
+
+After the first CI release, install the published version with:
+
+```bash
+npm install @cloudcare/gfeature-node@0.1.0-alpha.1 @openfeature/server-sdk@^1.22.0
+```
+
+The steps below build the ESM package from this checkout for local testing.
+
+**Guance platform integration requires OpenTelemetry export to DataKit.**
+Initialize Beacon or an OpenTelemetry SDK before creating the GFeature
+Provider. Enable Metrics export for evaluation counts and latency, and Trace
+export for evaluation spans.
+
+- [Install and configure Beacon or OpenTelemetry](#beacon-and-opentelemetry)
+- [Register the Provider and read a flag](#read-your-first-flag)
+- [Verify in Guance](#verify-the-evaluation)
+
+## Beacon and OpenTelemetry
+
+### 1. Install GFeature and OpenTelemetry
+
+Use Node.js 20.6 or later. From the repository root, build the GFeature
+package and install the OpenTelemetry Node SDK. It includes the OTLP/HTTP
+Protobuf exporters selected in the next step.
+
+```bash
+npm ci
+npm run build
+npm install @opentelemetry/sdk-node@0.222.0
+```
+
+[Beacon startup](#use-beacon-to-initialize-opentelemetry) is another way to
+initialize OpenTelemetry for your application. If your app already
+initializes OpenTelemetry, reuse its global tracer and meter providers.
+Check that its meter provider has an exporting reader and sends metrics to
+DataKit.
+
+### 2. Configure DataKit and the service
+
+Keep the [mock center](docs/sdk-setup.md#start-the-local-mock) running. On a Linux
+host with DataKit reporting to your Guance workspace, enable its OpenTelemetry
+input. If `opentelemetry.conf` is absent under `conf.d`, copy the sample:
+
+```bash
+sudo cp /usr/local/datakit/conf.d/samples/opentelemetry.conf.sample \
+  /usr/local/datakit/conf.d/opentelemetry.conf
+```
+
+Configure both HTTP signal paths in that input, then restart DataKit with
+`sudo datakit service restart`. If you need DataKit first, find its install
+command under **Integrations → DataKit** in your workspace.
+[DataKit OpenTelemetry input](https://docs.guance.com/integrations/opentelemetry/)
+· [DataKit receiver configuration](https://docs.guance.com/beacon/configuration/)
+
+```toml
+[[inputs.opentelemetry]]
+  [inputs.opentelemetry.http]
+    http_status_ok = 200
+    trace_api = "/otel/v1/traces"
+    metric_api = "/otel/v1/metrics"
+```
+
+In the application shell, configure the flag source and both OTLP exporters.
+The example uses the mock as its flag source. For your application, use
+the published project and environment in [Guance DataWay](#guance-dataway).
+
+```bash
+export GFEATURE_ENDPOINT=http://127.0.0.1:8080
+export GFEATURE_CLIENT_TOKEN=local-example
+export GFEATURE_PROJECT=demo
+export GFEATURE_ENVIRONMENT=development
+
+export OTEL_SERVICE_NAME=gfeature-node-demo
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9529/otel
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_TRACES_EXPORTER=otlp
+export OTEL_METRICS_EXPORTER=otlp
+export OTEL_LOGS_EXPORTER=none
+export OTEL_METRIC_EXPORT_INTERVAL=5000
+```
+
+`GFEATURE_ENDPOINT` is the flag configuration service.
+`OTEL_EXPORTER_OTLP_ENDPOINT` is the DataKit receiver URL. With
+`http/protobuf`, the exporters append `/v1/traces` and
+`/v1/metrics` to the `/otel` base path. For remote DataKit, use its address as
+seen by the Node.js process and keep that base path. Check reachability from
+the app host or container:
+
+```bash
+curl -fsS http://127.0.0.1:9529/v1/ping
+```
+
+### Read your first flag
+
+Save this as `node/demo.mjs`. The same entry point starts OpenTelemetry,
+registers GFeature, evaluates a flag, and flushes both exporters before exit.
+The SDK reads the DataKit endpoint and both exporter settings above.
+
+```js
+import { OpenFeature } from '@openfeature/server-sdk';
+import { GFeatureProvider, loadConfigFromEnv } from '@cloudcare/gfeature-node';
+import { NodeSDK } from '@opentelemetry/sdk-node';
+
+const sdk = new NodeSDK();
+sdk.start();
+
+try {
+  await OpenFeature.setProviderAndWait(new GFeatureProvider(loadConfigFromEnv()));
+  const { value, variant, reason } = await OpenFeature.getClient().getBooleanDetails(
+    'demo.enabled',
+    false,
+    { targetingKey: 'user-42', plan: 'pro' },
+  );
+  console.log(`${value} / ${variant} / ${reason}`);
+} finally {
+  try {
+    await OpenFeature.close();
+  } finally {
+    await sdk.shutdown();
+  }
+}
+```
+
+Run `node demo.mjs` from `node/`. For an existing service, initialize
+OpenTelemetry at process startup, register the GFeature Provider once, and
+call the OpenFeature client in your request handler. Await `sdk.shutdown()`
+in the service's graceful shutdown hook. See
+[OpenTelemetry NodeSDK options](https://github.com/open-telemetry/opentelemetry-js/tree/main/experimental/packages/opentelemetry-sdk-node).
+
+### Verify the evaluation
+
+1. Run one of the demos above. It prints `true / on / TARGETING_MATCH`.
+2. In Guance **APM → Traces**, filter for service `gfeature-node-demo` and
+   find the `gfeature.evaluate` span for `demo.enabled`.
+3. After the next metric export interval, select `otel_service` in a
+   **Metrics** chart and find `gfeature.evaluations`. Group by flag key and
+   variant to find `demo.enabled` and `on`. DataKit expands the duration
+   histogram into fields such as `gfeature.evaluation.duration_bucket`,
+   `gfeature.evaluation.duration_count`, and `gfeature.evaluation.duration_sum`.
+   [DataKit metric conversion](https://docs.guance.com/integrations/opentelemetry/)
+
+If a span appears but the counter does not, check the independent
+`/otel/v1/metrics` export. For Beacon, check `OTEL_METRICS_EXPORTER=otlp`.
+For an application-owned SDK, check the meter provider, exporting reader,
+and metric exporter. Check both signal-specific endpoint overrides if the
+service is sending data to a different receiver.
+
+### Use Beacon to initialize OpenTelemetry
+
+Beacon configures the SDK and exporters from the same `OTEL_*` variables
+above, including `OTEL_METRICS_EXPORTER=otlp`. Use Beacon's preload with an
+entry point that leaves OpenTelemetry initialization to Beacon. Save this as
+`node/beacon-demo.mjs`:
+
+```js
+import { OpenFeature } from '@openfeature/server-sdk';
+import { GFeatureProvider, loadConfigFromEnv } from '@cloudcare/gfeature-node';
+
+// The Beacon preload starts OpenTelemetry before this file runs.
+try {
+  await OpenFeature.setProviderAndWait(new GFeatureProvider(loadConfigFromEnv()));
+  const { value, variant, reason } = await OpenFeature.getClient().getBooleanDetails(
+    'demo.enabled',
+    false,
+    { targetingKey: 'user-42', plan: 'pro' },
+  );
+  console.log(`${value} / ${variant} / ${reason}`);
+} finally {
+  await OpenFeature.close();
+}
+```
+
+From `node/`, run:
+
+```bash
+npm install @beacon-observability/nodejs@2.0.2
+node --require @beacon-observability/nodejs/register beacon-demo.mjs
+```
+
+For an existing service, use the same preload with your service entry point
+or append it to `NODE_OPTIONS`. Let the demo exit naturally so Beacon can
+flush telemetry. See [Beacon Node.js supported versions and startup options](https://docs.guance.com/beacon/nodejs/).
+
+## Evaluation modes and advanced configuration
+
+`Mode.LocalSnapshot` validates and evaluates snapshots in-process. It supports
+segments, prerequisites, time windows, percentage allocation, polling, SSE,
+ETag, atomic disk cache, stale/max-stale handling, monotonic revisions,
+SHA-256/JCS checksums, and Ed25519 signatures.
+
+Set `snapshotRevisionGuard` to an application-owned durable implementation when
+replacement of the whole cache must not permit rollback. Its
+`checkAndAdvance(checkpoint)` operation must atomically compare and persist the
+per-scope revision/fingerprint high-water mark. Guard errors fail closed, and
+the option is local-snapshot only.
+
+`Mode.RemoteOfrep` performs the startup center health check and resolves flags
+through OFREP. Set `disableRemoteHealthCheck` only when another startup gate
+already proves center availability.
+
+The Provider supplies an OpenFeature hook, Provider events, tracking, and
+shutdown. `diagnostics()`, `refresh()`, `checkHealth()`, and
+`updateTrustedSigningKeys()` are GFeature extensions.
+
+Run `npm run verify` before publishing.
+
+## Guance DataWay
+
+Set `GFEATURE_ENDPOINT` to the site URL and `GFEATURE_CLIENT_TOKEN` to the workspace
+Client Token. Set `GFEATURE_PROJECT` and `GFEATURE_ENVIRONMENT` to the published scope.
+See [SDK setup and the local mock](docs/sdk-setup.md#connect-through-guance-dataway).

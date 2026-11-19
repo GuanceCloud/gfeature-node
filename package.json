@@ -1,0 +1,46 @@
+{
+  "name": "@cloudcare/gfeature-node",
+  "version": "0.1.0-alpha.1",
+  "description": "GFeature OpenFeature provider for Node.js",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/*.test.js",
+    "package:smoke": "node scripts/npm-package-smoke.mjs .",
+    "verify": "npm run test && npm run build && npm run package:smoke"
+  },
+  "peerDependencies": {
+    "@openfeature/server-sdk": "^1.22.0"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.9.0"
+  },
+  "devDependencies": {
+    "@openfeature/server-sdk": "1.22.0",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.9.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GuanceCloud/gfeature-node.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
