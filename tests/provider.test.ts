@@ -396,27 +396,35 @@ test('a remote result with the wrong type records a failed evaluation', async ()
 });
 
 test('fallback strategies record one handler and one SDK metric per payment', async () => {
-  let handled = 0, counted = 0;
+  const payments: TrackingEvent[] = [];
+  let counted = 0;
   const meterProvider = { getMeter: () => ({
     createCounter: (name: string) => ({ add(n: number) { if (name === 'gfeature.tracking.events') counted += n; } }),
     createHistogram: () => ({ record() {} }),
   }) } as unknown as MeterProvider;
   const initialSnapshot = await snapshot();
   const config = { project: 'conformance', environment: 'test', initialSnapshot,
-    telemetry: { meterProvider }, trackingHandler: () => { handled++; } };
+    telemetry: { meterProvider }, trackingHandler: (event: TrackingEvent) => { payments.push(event); } };
   const client = OpenFeature.getClient('checkout');
-  const buyer = { targetingKey: 'buyer' };
+  const buyer = { targetingKey: 'user-3' };
+  const other = { targetingKey: 'user-42' };
   try {
     for (const strategy of [undefined, new FirstSuccessfulStrategy()]) {
       await OpenFeature.setProviderAndWait('checkout', new MultiProvider([
         { provider: new GFeatureProvider(config) }, { provider: new GFeatureProvider(config) },
       ], strategy));
-      client.track('paid', buyer);
-      client.track('paid', buyer);
+      const on = await client.getBooleanDetails('rollout', false, buyer);
+      const off = await client.getBooleanDetails('rollout', true, other);
+      assert.equal(on.variant, 'on');
+      assert.equal(off.variant, 'off');
+      client.track('paid', other, { value: 5, variant: off.variant });
+      client.track('paid', buyer, { value: 19, variant: on.variant });
+      client.track('paid', buyer, { value: 19, variant: on.variant });
     }
   } finally { await OpenFeature.close(); }
-  assert.equal(handled, 4);
-  assert.equal(counted, 4);
+  const expected = [['user-42', 'off', 5], ['user-3', 'on', 19], ['user-3', 'on', 19]];
+  assert.deepEqual(payments.map(e => [e.targetingKey, e.attributes.variant, e.value]), [...expected, ...expected]);
+  assert.equal(counted, 6);
 });
 
 test('retiring a domain keeps the shared GFeature provider alive until its last binding closes', async () => {

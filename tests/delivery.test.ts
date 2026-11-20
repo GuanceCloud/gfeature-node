@@ -172,6 +172,7 @@ test('malformed SSE revision types never trigger refresh', async () => {
 });
 
 test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
+  const logger = { debug() {}, info() {}, warn() {}, error() {} };
   const base = JSON.parse(await readFile(new URL('testdata/evaluator-v1/vectors.json', ROOT), 'utf8')) as JsonObject;
   let current = revision(base.snapshot as JsonObject, 1, 'snapshot-1', 1);
   let requests = 0;
@@ -188,6 +189,7 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       if (String(request.headers['last-event-id'] ?? '') !== '2') {
         current = revision(base.snapshot as JsonObject, 2, 'snapshot-2', 2);
+        delete (current.flags as JsonObject).rollout;
         response.write('id: 2\nevent: snapshot\ndata: {"revision":2,"etag":"snapshot-2"}\n\n');
       }
       return;
@@ -208,7 +210,7 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
     retryInitialMs: 20,
     retryMaxMs: 100,
     jitterRatio: 0,
-    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    logger,
     telemetry: { disabled: true },
   });
   const changed: EventDetails[] = [];
@@ -220,8 +222,8 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
     await until(() => provider.diagnostics().revision === 2);
     assert.equal(lastEventId, '1');
     assert(requests >= 2);
-    assert.deepEqual(changed[0]?.flagsChanged, ['disabled']);
-    assert.equal((await provider.resolveNumberEvaluation('disabled', 99, {}, { debug() {}, info() {}, warn() {}, error() {} })).value, 2);
+    assert.deepEqual(changed[0]?.flagsChanged, ['disabled', 'rollout']);
+    assert.equal((await provider.resolveNumberEvaluation('disabled', 99, {}, logger)).value, 2);
     current = revision(base.snapshot as JsonObject, 2, 'changed-etag', 3);
     await assert.rejects(provider.refresh(), /immutable content/);
     assert.equal(provider.diagnostics().state, ProviderState.Stale);
@@ -244,6 +246,8 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
     await cached.initialize({});
     assert.equal(cached.diagnostics().state, ProviderState.Stale);
     assert.equal(cached.diagnostics().snapshotSource, SnapshotSource.Cache);
+    const removed = await cached.resolveBooleanEvaluation('rollout', false, { targetingKey: 'user-3' }, logger);
+    assert.deepEqual([removed.value, removed.variant, removed.reason, removed.errorCode], [false, undefined, 'ERROR', 'FLAG_NOT_FOUND']);
     await assert.rejects(other.initialize({}), /offline/);
     await assert.rejects(otherKey.initialize({}), /offline/);
   } finally {
