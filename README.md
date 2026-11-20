@@ -8,7 +8,7 @@ snapshot schema 1, evaluator 1, and integrity 1.
 Build the installable package from the Node.js SDK's GitHub repository:
 
 ```bash
-git clone --depth 1 https://github.com/GuanceCloud/gfeature-node.git
+git clone --depth 1 git@github.com:GuanceCloud/gfeature-node.git
 cd gfeature-node
 npm ci
 npm run build
@@ -35,13 +35,11 @@ export for evaluation spans.
 
 ### 1. Install GFeature and OpenTelemetry
 
-Use Node.js 20.6 or later. From the repository root, build the GFeature
-package and install the OpenTelemetry Node SDK. It includes the OTLP/HTTP
-Protobuf exporters selected in the next step.
+Use Node.js 20.6 or later. In the application where you installed the tarball
+above, add the OpenTelemetry Node SDK. It includes the OTLP/HTTP Protobuf
+exporters selected in the next step.
 
 ```bash
-npm ci
-npm run build
 npm install @opentelemetry/sdk-node
 ```
 
@@ -108,7 +106,7 @@ curl -fsS http://127.0.0.1:9529/v1/ping
 
 ### Read your first flag
 
-Save this as `node/demo.mjs`. The same entry point starts OpenTelemetry,
+Save this as `demo.mjs` in your application directory. The same entry point starts OpenTelemetry,
 registers GFeature, evaluates a flag, and flushes both exporters before exit.
 The SDK reads the DataKit endpoint and both exporter settings above.
 
@@ -137,7 +135,7 @@ try {
 }
 ```
 
-Run `node demo.mjs` from `node/`. For an existing service, initialize
+Run `node demo.mjs` from that directory. For an existing service, initialize
 OpenTelemetry at process startup, register the GFeature Provider once, and
 call the OpenFeature client in your request handler. Await `sdk.shutdown()`
 in the service's graceful shutdown hook. See
@@ -166,7 +164,7 @@ service is sending data to a different receiver.
 Beacon configures the SDK and exporters from the same `OTEL_*` variables
 above, including `OTEL_METRICS_EXPORTER=otlp`. Use Beacon's preload with an
 entry point that leaves OpenTelemetry initialization to Beacon. Save this as
-`node/beacon-demo.mjs`:
+`beacon-demo.mjs` in your application directory.
 
 ```js
 import { OpenFeature } from '@openfeature/server-sdk';
@@ -186,7 +184,7 @@ try {
 }
 ```
 
-From `node/`, run:
+Run both commands from that directory.
 
 ```bash
 npm install @beacon-observability/nodejs
