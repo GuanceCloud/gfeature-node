@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { errorResolution } from './resolution.js';
 import type { JsonObject, JsonValue, Resolution } from './types.js';
 import { isObject } from './schema.js';
-import { parseRfc3339 } from './rfc3339.js';
+import { parseRfc3339Micros } from './rfc3339.js';
 import { matchesRuntimeType, MAX_PREREQUISITE_DEPTH } from './validation.js';
 
 export function evaluate<T extends JsonValue>(snapshot: JsonObject, flagKey: string, defaultValue: T, context: JsonObject = {}, now = new Date()): Resolution<T> {
@@ -105,8 +105,9 @@ function segmentMatches(segment: JsonObject, context: JsonObject): boolean {
 
 function timeWindowActive(value: JsonValue | undefined, now: Date): boolean {
   if (!isObject(value)) return true;
-  if (typeof value.start === 'string' && now.getTime() < parseRfc3339(value.start, 'time window start')) return false;
-  if (typeof value.end === 'string' && now.getTime() >= parseRfc3339(value.end, 'time window end')) return false;
+  const nowMicros = BigInt(now.getTime()) * 1_000n;
+  if (typeof value.start === 'string' && nowMicros < parseRfc3339Micros(value.start, 'time window start')) return false;
+  if (typeof value.end === 'string' && nowMicros >= parseRfc3339Micros(value.end, 'time window end')) return false;
   return true;
 }
 

@@ -35,6 +35,9 @@ export class OfrepClient {
     }
     if (result.key !== flagKey) return errorResolution(defaultValue, 'PARSE_ERROR', 'remote evaluation returned an invalid flag key');
     const hasValue = result.value !== undefined;
+    if (!hasValue && (result.variant != null || !['', 'DEFAULT', 'UNKNOWN'].includes(String(result.reason ?? '')))) {
+      return errorResolution(defaultValue, 'PARSE_ERROR', 'remote evaluation selected a result without a value');
+    }
     if (hasValue) {
       try { validateJsonValue(result.value, 'remote value'); }
       catch (error) { return errorResolution(defaultValue, 'PARSE_ERROR', message(error)); }
@@ -62,7 +65,7 @@ function normalizeContextValue(value: unknown, depth: number, active: WeakSet<ob
   if (work.remaining-- <= 0) throw new Error(`evaluation context exceeds JSON graph work budget ${MAX_JSON_GRAPH_NODES}`);
   if (value instanceof Date) {
     if (!Number.isFinite(value.getTime())) throw new Error('evaluation context contains an invalid date');
-    return value.toISOString();
+    return value.toISOString().replace(/\.000Z$/, 'Z').replace(/(\.\d*?[1-9])0+Z$/, '$1Z');
   }
   if (!Array.isArray(value) && !isObject(value)) return value;
   if (!Array.isArray(value)) {

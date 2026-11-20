@@ -232,13 +232,22 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
-  const cached = new GFeatureProvider({ project: 'conformance', environment: 'test', cacheDir, telemetry: { disabled: true } });
+  const config = {
+    endpoint: `http://127.0.0.1:${address.port}`, disableSse: true,
+    project: 'conformance', environment: 'test', cacheDir, telemetry: { disabled: true },
+    transport: { async fetch() { throw new Error('offline'); } },
+  };
+  const cached = new GFeatureProvider(config);
+  const other = new GFeatureProvider({ ...config, endpoint: 'https://other.example.test' });
+  const otherKey = new GFeatureProvider({ ...config, apiKey: 'different' });
   try {
     await cached.initialize({});
     assert.equal(cached.diagnostics().state, ProviderState.Stale);
     assert.equal(cached.diagnostics().snapshotSource, SnapshotSource.Cache);
+    await assert.rejects(other.initialize({}), /offline/);
+    await assert.rejects(otherKey.initialize({}), /offline/);
   } finally {
-    await cached.onClose();
+    await Promise.all([cached.onClose(), other.onClose(), otherKey.onClose()]);
     await rm(cacheDir, { recursive: true, force: true });
   }
 });

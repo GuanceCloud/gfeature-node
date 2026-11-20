@@ -1,17 +1,26 @@
 # GFeature Node.js Provider
 
 `@cloudcare/gfeature-node` is the Node.js OpenFeature Provider for the
-GFeature snapshot and OFREP contracts. Version `0.1.0-alpha.1` targets Node.js
+GFeature snapshot and OFREP contracts. It targets Node.js
 20+, `@openfeature/server-sdk` 1.22.x, OpenFeature specification 0.8.0,
 snapshot schema 1, evaluator 1, and integrity 1.
 
-After the first CI release, install the published version with:
+Build the installable package from the Node.js SDK's GitHub repository:
 
 ```bash
-npm install @cloudcare/gfeature-node@0.1.0-alpha.1 @openfeature/server-sdk@^1.22.0
+git clone --depth 1 https://github.com/GuanceCloud/gfeature-node.git
+cd gfeature-node
+npm ci
+npm run build
+pack_dir="$(mktemp -d)"
+npm pack --pack-destination "$pack_dir"
 ```
 
-The steps below build the ESM package from this checkout for local testing.
+In the same shell, change to your application directory and install the tarball:
+
+```sh
+npm install "$pack_dir"/cloudcare-gfeature-node-*.tgz @openfeature/server-sdk
+```
 
 **Guance platform integration requires OpenTelemetry export to DataKit.**
 Initialize Beacon or an OpenTelemetry SDK before creating the GFeature
@@ -33,7 +42,7 @@ Protobuf exporters selected in the next step.
 ```bash
 npm ci
 npm run build
-npm install @opentelemetry/sdk-node@0.222.0
+npm install @opentelemetry/sdk-node
 ```
 
 [Beacon startup](#use-beacon-to-initialize-opentelemetry) is another way to
@@ -180,13 +189,68 @@ try {
 From `node/`, run:
 
 ```bash
-npm install @beacon-observability/nodejs@2.0.2
+npm install @beacon-observability/nodejs
 node --require @beacon-observability/nodejs/register beacon-demo.mjs
 ```
 
 For an existing service, use the same preload with your service entry point
 or append it to `NODE_OPTIONS`. Let the demo exit naturally so Beacon can
 flush telemetry. See [Beacon Node.js supported versions and startup options](https://docs.guance.com/beacon/nodejs/).
+
+### OpenTelemetry fields
+
+The instrumentation scope is `gfeature-node`. GFeature attaches
+`gfeature.project`, `gfeature.environment`, `gfeature.mode`, and
+`feature_flag.provider.name` to its metrics and spans. Your application
+sets the resource attribute `service.name`, for example via `OTEL_SERVICE_NAME`.
+
+| Signal | OTLP metrics and type | OTLP span or span event | Additional metric attributes |
+| --- | --- | --- | --- |
+| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span | All flag evaluation attributes listed below |
+| Snapshot refresh | `gfeature.snapshot.refreshes` counter, `gfeature.snapshot.refresh.duration` histogram (ms) | `gfeature.snapshot.refresh` span | `gfeature.outcome` |
+| Center health check | `gfeature.center.health_checks` counter, `gfeature.center.health_check.duration` histogram (ms) | `gfeature.center.health_check` span | `gfeature.outcome` |
+| SSE connection | `gfeature.sse.connections` counter | `gfeature.sse.connect` span | `gfeature.outcome` |
+| SSE event | `gfeature.sse.events` counter | `gfeature.sse.event` event | `gfeature.sse.event_type` |
+| OpenFeature hook | `gfeature.hook.invocations` counter | `gfeature.hook.<stage>` event | `gfeature.hook.stage`, `gfeature.flag_key` |
+| `track()` | `gfeature.tracking.events` counter | `gfeature.track` event | `gfeature.tracking.name`, `gfeature.outcome` |
+
+When GFeature providers are combined with OpenFeature's default first-match strategy
+or `FirstSuccessfulStrategy`, each `client.track()` call invokes one business
+tracking handler and increments the SDK tracking counter once.
+With `FirstSuccessfulStrategy`, registration succeeds when at least one child
+initializes. These registration and tracking rules also apply to nested
+primary and backup groups. A GFeature provider shared by multiple bindings
+stays open until the last binding closes.
+
+For A/B reporting, repeated evaluations by the same user each increment
+`gfeature.evaluations`. Each `track` call that reaches the provider increments
+`gfeature.tracking.events` by one with its tracking name and outcome. To count
+payments by group or sum revenue, pass the evaluated variant and payment
+value to your business analytics through the tracking handler.
+
+**Flag evaluation attributes** are present on both evaluation metrics and
+the `gfeature.evaluate` span when a resolution is recorded.
+
+| OTLP attributes | Example value |
+| --- | --- |
+| `feature_flag.key`, `gfeature.flag_key` | `demo.enabled` |
+| `feature_flag.result.variant` | `on`, or an empty string if no variant was returned |
+| `feature_flag.result.reason`, `gfeature.reason` | `TARGETING_MATCH` |
+| `gfeature.outcome` | `success` or `error` |
+| `gfeature.error_code`, `error.type` | `FLAG_NOT_FOUND` on an applicable error, or an empty string on success |
+
+The snapshot refresh, health check, and SSE connection spans carry the
+common attributes. Their outcome is on the metrics. Failed operations set
+the span error status and record an exception.
+The three span events attach to the active span when available and carry the
+same attributes as their corresponding counters.
+
+In Guance Metrics, select `otel_service` and the `gfeature.evaluations` field.
+For evaluation counts per flag and variant, group by the extracted tags
+`feature_flag_key` and `feature_flag_result_variant` when they are available.
+DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
+`gfeature.evaluation.duration_count` and `gfeature.evaluation.duration_sum`.
+See [DataKit tag and metric conversion](https://docs.guance.com/integrations/opentelemetry/).
 
 ## Evaluation modes and advanced configuration
 

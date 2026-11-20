@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { OpenFeature, ProviderStatus as OpenFeatureProviderStatus } from '@openfeature/server-sdk';
+import { FirstSuccessfulStrategy, InMemoryProvider, MultiProvider, OpenFeature, ProviderStatus as OpenFeatureProviderStatus, type EvaluationContext } from '@openfeature/server-sdk';
 import { metrics, trace, type MeterProvider, type TracerProvider } from '@opentelemetry/api';
 import { GFeatureProvider, Mode, ProviderState, resolveConfig } from '../src/index.js';
 import { contextObject } from '../src/ofrep.js';
@@ -75,6 +75,10 @@ test('evaluation context normalizes OpenFeature datetime values', () => {
   const createdAt = new Date('2026-07-01T02:03:04.005Z');
   assert.deepEqual(contextObject({ createdAt, nested: [createdAt] }), {
     createdAt: createdAt.toISOString(), nested: [createdAt.toISOString()],
+  });
+  const literal = '2026-01-01T08:00:00.120+08:00';
+  assert.deepEqual(contextObject({ whole: new Date('2026-01-01T00:00:00Z'), fraction: new Date(literal), literal }), {
+    whole: '2026-01-01T00:00:00Z', fraction: '2026-01-01T00:00:00.12Z', literal,
   });
   assert.throws(() => contextObject({ createdAt: new Date(Number.NaN) }), /invalid date/);
 });
@@ -180,6 +184,10 @@ test('remote OFREP performs health check and resolves dynamic tokens', async () 
     if (request.url === '/healthz') { response.writeHead(204).end(); return; }
     if (request.method === 'POST' && request.url?.startsWith('/ofrep/v1/evaluate/flags/')) {
       response.setHeader('content-type', 'application/json');
+      if (request.url.endsWith('/missing-value')) {
+        response.end(JSON.stringify({ key: 'missing-value', reason: 'SPLIT', variant: 'B' }));
+        return;
+      }
       if (request.url.endsWith('/code-default')) {
         response.end(JSON.stringify({ key: 'code-default', reason: 'DEFAULT' }));
         return;
@@ -217,7 +225,9 @@ test('remote OFREP performs health check and resolves dynamic tokens', async () 
     const malformed = await provider.resolveBooleanEvaluation('malformed-error', false, { targetingKey: 'user-1' }, logger);
     assert.equal(malformed.value, false);
     assert.equal(malformed.errorCode, 'PARSE_ERROR');
-    assert.deepEqual(tokens, ['token-1', 'token-2', 'token-3', 'token-4']);
+    const missing = await provider.resolveBooleanEvaluation('missing-value', false, { targetingKey: 'user-1' }, logger);
+    assert.deepEqual([missing.value, missing.variant, missing.errorCode], [false, undefined, 'PARSE_ERROR']);
+    assert.deepEqual(tokens, ['token-1', 'token-2', 'token-3', 'token-4', 'token-5']);
   } finally {
     await provider.onClose();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -338,3 +348,241 @@ test('DataWay fetches the configured project and environment after public config
     await provider.onClose();
   }
 });
+
+test('close drains accepted tracking events including an asynchronous handler', async () => {
+  const initialSnapshot = await snapshot();
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  const completed: string[] = [];
+  const provider = new GFeatureProvider({
+    project: 'conformance', environment: 'test', initialSnapshot,
+    trackingHandler: async ({ name }) => { await wait; completed.push(name); },
+    telemetry: { disabled: true },
+  });
+  await OpenFeature.setProviderAndWait(provider);
+  let closed = false;
+  OpenFeature.getClient().track('order_paid');
+  const closing = OpenFeature.close().then(() => { closed = true; });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(closed, false);
+  } finally { release(); await closing; }
+  assert.deepEqual(completed, ['order_paid']);
+});
+
+test('a remote result with the wrong type records a failed evaluation', async () => {
+  const measurements: Record<string, unknown>[] = [];
+  const meterProvider = { getMeter: () => ({
+    createCounter: (name: string) => ({ add(_count: number, attributes: Record<string, unknown>) {
+      if (name === 'gfeature.evaluations') measurements.push(attributes);
+    } }),
+    createHistogram: () => ({ record() {} }),
+  }) } as unknown as MeterProvider;
+  const result = { key: 'checkout', value: 'blue', variant: 'B', reason: 'SPLIT' };
+  const provider = new GFeatureProvider({
+    project: 'demo', environment: 'web', endpoint: 'https://flags.example.test', mode: Mode.RemoteOfrep,
+    disableRemoteHealthCheck: true, disableSse: true, telemetry: { meterProvider },
+    transport: { async fetch() { return Response.json(result); } },
+  });
+  const context = { targetingKey: 'user-7' };
+  try {
+    await provider.initialize(context);
+    const evaluation = await provider.resolveBooleanEvaluation('checkout', false, context, logger);
+    assert.equal(evaluation.errorCode, 'TYPE_MISMATCH');
+    assert.deepEqual(measurements.map((m) => [m['gfeature.outcome'], m['gfeature.error_code'], m['feature_flag.result.variant']]), [
+      ['error', 'TYPE_MISMATCH', ''],
+    ]);
+  } finally { await provider.onClose(); }
+});
+
+test('fallback strategies record one handler and one SDK metric per payment', async () => {
+  let handled = 0, counted = 0;
+  const meterProvider = { getMeter: () => ({
+    createCounter: (name: string) => ({ add(n: number) { if (name === 'gfeature.tracking.events') counted += n; } }),
+    createHistogram: () => ({ record() {} }),
+  }) } as unknown as MeterProvider;
+  const initialSnapshot = await snapshot();
+  const config = { project: 'conformance', environment: 'test', initialSnapshot,
+    telemetry: { meterProvider }, trackingHandler: () => { handled++; } };
+  const client = OpenFeature.getClient('checkout');
+  const buyer = { targetingKey: 'buyer' };
+  try {
+    for (const strategy of [undefined, new FirstSuccessfulStrategy()]) {
+      await OpenFeature.setProviderAndWait('checkout', new MultiProvider([
+        { provider: new GFeatureProvider(config) }, { provider: new GFeatureProvider(config) },
+      ], strategy));
+      client.track('paid', buyer);
+      client.track('paid', buyer);
+    }
+  } finally { await OpenFeature.close(); }
+  assert.equal(handled, 4);
+  assert.equal(counted, 4);
+});
+
+test('retiring a domain keeps the shared GFeature provider alive until its last binding closes', async () => {
+  const source = await snapshot();
+  const buyer = { targetingKey: 'buyer' };
+  let payments: string[];
+  const member = (variant: string) => {
+    const flags = { checkout: { key: 'checkout', type: 'string', enabled: false,
+      offVariant: variant, variants: { [variant]: variant } } };
+    return new GFeatureProvider({ project: 'conformance', environment: 'test',
+      initialSnapshot: { ...source, flags }, trackingHandler: () => { payments.push(variant); } });
+  };
+  const fallback = (primary: GFeatureProvider) => new MultiProvider(
+    [{ provider: primary }, { provider: member('B') }], new FirstSuccessfulStrategy());
+  for (const secondIsComposite of [false, true]) {
+    for (const compositeFirst of [false, true]) {
+      for (const retiring of ['one', 'two']) {
+        payments = [];
+        const shared = member('A');
+        const first = fallback(shared);
+        const second = secondIsComposite ? fallback(shared) : shared;
+        const client = OpenFeature.getClient(retiring === 'one' ? 'two' : 'one');
+        try {
+          if (compositeFirst) await OpenFeature.setProviderAndWait('one', first);
+          await OpenFeature.setProviderAndWait('two', second);
+          if (!compositeFirst) await OpenFeature.setProviderAndWait('one', first);
+          assert.equal(await client.getStringValue('checkout', 'fallback', buyer), 'A');
+          client.track('paid', buyer);
+          await OpenFeature.setProviderAndWait(retiring, member('B'));
+          assert.equal(await client.getStringValue('checkout', 'fallback', buyer), 'A');
+          client.track('paid', buyer);
+        } finally { await OpenFeature.close(); }
+        assert.deepEqual(payments, ['A', 'A']);
+        assert.equal(shared.diagnostics().state, ProviderState.NotReady);
+      }
+    }
+  }
+});
+
+test('direct and composite domains keep a third-party fallback open until its last replacement', async () => {
+  const initialSnapshot = await snapshot();
+  const primary = () => new GFeatureProvider({ project: 'conformance', environment: 'test', initialSnapshot });
+  class Backup extends InMemoryProvider {
+    closes = 0;
+    async onClose() { this.closes++; this.putConfiguration({}); }
+  }
+  for (const [oneIsDirect, twoIsDirect] of [[false, false], [true, false], [false, true]]) {
+    for (const retiring of ['one', 'two']) {
+      const backup = new Backup({ checkout: { variants: { B: 'treatment' }, defaultVariant: 'B', disabled: false } });
+      const composite = () => new MultiProvider([{ provider: primary() }, { provider: backup }], new FirstSuccessfulStrategy());
+      const remaining = retiring === 'one' ? 'two' : 'one';
+      try {
+        await OpenFeature.setProviderAndWait('one', oneIsDirect ? backup : composite());
+        await OpenFeature.setProviderAndWait('two', twoIsDirect ? backup : composite());
+        const client = OpenFeature.getClient(remaining);
+        assert.equal((await client.getStringDetails('checkout', 'default')).variant, 'B');
+        await OpenFeature.setProviderAndWait(retiring, primary());
+        assert.equal(backup.closes, 0);
+        assert.equal((await client.getStringDetails('checkout', 'default')).variant, 'B');
+        await OpenFeature.setProviderAndWait(remaining, primary());
+        assert.equal(backup.closes, 1);
+      } finally { await OpenFeature.clearProviders(); }
+    }
+  }
+});
+
+test('FirstSuccessfulStrategy registers with either healthy child and rejects when both fail', async () => {
+  const source = await snapshot();
+  for (const health of [[false, true], [true, false], [false, false]]) {
+    const payments: number[] = [];
+    const children = health.map((healthy, index) => {
+      const base = { project: 'conformance', environment: 'test',
+        trackingHandler: () => { payments.push(index); } };
+      return new GFeatureProvider(healthy ? { ...base, initialSnapshot: source } : { ...base,
+        mode: Mode.RemoteOfrep, endpoint: 'https://flags.example.test',
+        transport: { fetch: async () => new Response(null, { status: 503 }) } });
+    });
+    const entries = children.map(provider => ({ provider }));
+    const binding = OpenFeature.setProviderAndWait('shop', new MultiProvider(entries, new FirstSuccessfulStrategy()));
+    try {
+      if (health.includes(true)) {
+        await binding;
+        const client = OpenFeature.getClient('shop');
+        const buyer = { targetingKey: 'user-3' };
+        assert.equal(await client.getBooleanValue('rollout', false, buyer), true);
+        client.track('paid', buyer);
+      } else {
+        await assert.rejects(binding);
+      }
+    } finally { await OpenFeature.close(); }
+    assert.deepEqual(payments, health.includes(true) ? [health.indexOf(true)] : []);
+    assert.ok(children.every(child => child.diagnostics().state === ProviderState.NotReady));
+  }
+});
+
+test('composite bindings preserve a shared subclass lifecycle through asynchronous initialization', async () => {
+  class CustomProvider extends GFeatureProvider {
+    starts = 0;
+    stops = 0;
+    override async initialize(context?: EvaluationContext) {
+      await Promise.resolve();
+      this.starts++;
+      await super.initialize(context);
+    }
+    override async onClose() {
+      this.stops++;
+      await super.onClose();
+    }
+  }
+  const config = { project: 'conformance', environment: 'test', initialSnapshot: await snapshot() };
+  for (const nested of [false, true]) {
+    const shared = new CustomProvider(config);
+    const child = nested ? new MultiProvider([{ provider: shared }], new FirstSuccessfulStrategy()) : shared;
+    const root = () => new MultiProvider([{ provider: child }], new FirstSuccessfulStrategy());
+    try {
+      await Promise.all([OpenFeature.setProviderAndWait('left', root()), OpenFeature.setProviderAndWait('right', root())]);
+      assert.equal(shared.starts, 2);
+      await OpenFeature.setProviderAndWait('left', new GFeatureProvider(config));
+      assert.equal(shared.stops, 0);
+      const client = OpenFeature.getClient('right');
+      assert.equal(await client.getBooleanValue('rollout', false, { targetingKey: 'user-3' }), true);
+      await OpenFeature.setProviderAndWait('right', shared);
+      assert.equal(shared.stops, 0);
+      assert.equal(await client.getBooleanValue('rollout', false, { targetingKey: 'user-3' }), true);
+    } finally { await OpenFeature.close(); }
+    assert.equal(shared.stops, 1);
+    assert.equal(shared.diagnostics().state, ProviderState.NotReady);
+  }
+});
+
+for (const [name, primaryUp, backupUp] of [
+  ['both healthy', true, true], ['primary offline', false, true],
+  ['backup offline', true, false], ['both offline', false, false],
+] as const) {
+  test(`nested first-success branches register and record one payment (${name})`, async () => {
+    const source = await snapshot();
+    const payments: string[] = [];
+    let count = 0;
+    const meterProvider = { getMeter: () => ({
+      createCounter: (key: string) => ({ add(n: number) { if (key === 'gfeature.tracking.events') count += n; } }),
+      createHistogram: () => ({ record() {} }),
+    }) } as unknown as MeterProvider;
+    const branch = (variant: string, healthy: boolean) => {
+      const config = { project: 'conformance', environment: 'test', telemetry: { meterProvider },
+        trackingHandler: () => { payments.push(variant); } };
+      const flags = { checkout: { key: 'checkout', type: 'string', enabled: false,
+        offVariant: variant, variants: { [variant]: variant } } };
+      const child = () => new GFeatureProvider(healthy ? { ...config, initialSnapshot: { ...source, flags } }
+        : { ...config, mode: Mode.RemoteOfrep, endpoint: 'https://flags.example.test',
+          transport: { fetch: async () => new Response(null, { status: 503 }) } });
+      return new MultiProvider([{ provider: child() }, { provider: child() }], new FirstSuccessfulStrategy());
+    };
+    const root = new MultiProvider([{ provider: branch('A', primaryUp) }, { provider: branch('B', backupUp) }], new FirstSuccessfulStrategy());
+    const binding = OpenFeature.setProviderAndWait('shop', root);
+    try {
+      if (primaryUp || backupUp) {
+        await binding;
+        const client = OpenFeature.getClient('shop');
+        const buyer = { targetingKey: 'buyer' };
+        assert.equal((await client.getStringDetails('checkout', 'fallback', buyer)).variant, primaryUp ? 'A' : 'B');
+        client.track('paid', buyer);
+      } else {
+        await assert.rejects(binding, /503/);
+      }
+    } finally { await OpenFeature.close(); }
+    assert.deepEqual(payments, primaryUp || backupUp ? [primaryUp ? 'A' : 'B'] : []);
+    assert.equal(count, payments.length);
+  });
+}

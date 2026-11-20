@@ -102,13 +102,12 @@ export function resolveConfig(input: GFeatureConfig): ResolvedConfig {
 
 export function resolveProviderConfig(input: GFeatureConfig): ResolvedConfig {
   const config = resolveConfig(input);
-  if (config.clientToken) {
-    if (config.cacheDir) {
-      const digest = createHash('sha256').update(config.endpoint + '\0' + config.clientToken).digest('hex');
-      config.cacheDir = join(config.cacheDir, 'dataway-' + digest);
-    }
-    config.endpoint += '/v1/gfeature';
+  if (config.endpoint && config.cacheDir) {
+    const token = config.clientToken ?? config.apiKey;
+    const digest = createHash('sha256').update(config.endpoint + '\0' + token).digest('hex');
+    config.cacheDir = join(config.cacheDir, (config.clientToken ? 'dataway-' : 'direct-') + digest);
   }
+  if (config.clientToken) config.endpoint += '/v1/gfeature';
   return config;
 }
 
