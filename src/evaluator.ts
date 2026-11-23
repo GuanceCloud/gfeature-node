@@ -38,6 +38,12 @@ function evaluateKnownFlag<T extends JsonValue>(snapshot: JsonObject, flagKey: s
   const flags = snapshot.flags as Record<string, JsonObject>;
   if (!flag.enabled) return variantResolution(snapshot, flag, String(flag.offVariant), 'DISABLED') as Resolution<T>;
 
+  if (typeof flag.forcedVariantKey === 'string') {
+    const resolution = variantResolution(snapshot, flag, flag.forcedVariantKey, 'STATIC') as Resolution<T>;
+    if (!resolution.errorCode) resolution.metadata['gfeature.override'] = true;
+    return resolution;
+  }
+
   state.visiting.add(flagKey);
   try {
     for (const prerequisite of (flag.prerequisites ?? []) as JsonObject[]) {
@@ -57,19 +63,30 @@ function evaluateKnownFlag<T extends JsonValue>(snapshot: JsonObject, flagKey: s
     state.visiting.delete(flagKey);
   }
 
+  const targetingKey = typeof context.targetingKey === 'string' ? context.targetingKey : '';
   for (const rule of (flag.rules ?? []) as JsonObject[]) {
     if (!timeWindowActive(rule.timeWindow, now)) continue;
     const segmentKey = typeof rule.segment === 'string' ? rule.segment : '';
     if (segmentKey && !segmentMatchesOnce(snapshot, segmentKey, context, state)) continue;
-    if (!conditionsMatch((rule.conditions ?? []) as JsonObject[], context)) continue;
+    if (!ruleMatches(rule, context)) continue;
+    if (!inRollout(flagKey, targetingKey, Number(rule.matchTrafficBps ?? 10_000))) continue;
     if (isObject(rule.serve)) return variantResolution(snapshot, flag, String(rule.serve.variant), 'TARGETING_MATCH', String(rule.id)) as Resolution<T>;
     const percentage = (rule.percentage ?? []) as JsonObject[];
-    const targetingKey = context.targetingKey;
-    if (percentage.length && typeof targetingKey === 'string' && targetingKey) {
+    if (percentage.length && targetingKey) {
       return variantResolution(snapshot, flag, splitVariant(flagKey, targetingKey, percentage), 'SPLIT', String(rule.id)) as Resolution<T>;
     }
   }
   return variantResolution(snapshot, flag, String(flag.offVariant), 'DEFAULT') as Resolution<T>;
+}
+
+function ruleMatches(rule: JsonObject, context: JsonObject): boolean {
+  const groups = rule.conditionGroups as JsonObject[][] | undefined;
+  if (groups?.length) return groups.some((group) => conditionsMatch(group, context));
+  return conditionsMatch((rule.conditions ?? []) as JsonObject[], context);
+}
+
+function inRollout(flagKey: string, targetingKey: string, exposure: number): boolean {
+  return exposure === 10_000 || (exposure > 0 && !!targetingKey && bucketFor(`${flagKey}:exposure:${targetingKey}`) < exposure);
 }
 
 function segmentMatchesOnce(snapshot: JsonObject, key: string, context: JsonObject, state: EvaluationState): boolean {
@@ -152,9 +169,13 @@ function valuesEqual(left: JsonValue | undefined, right: JsonValue | undefined):
     && leftKeys.every((key) => Object.hasOwn(right, key) && valuesEqual(left[key], right[key]));
 }
 
+function bucketFor(input: string): number {
+  const digest = createHash('sha256').update(input).digest();
+  return Number(digest.readBigUInt64BE() % 10_000n);
+}
+
 function splitVariant(flagKey: string, targetingKey: string, allocations: JsonObject[]): string {
-  const digest = createHash('sha256').update(`${flagKey}:${targetingKey}`).digest();
-  const bucket = Number(digest.readBigUInt64BE() % 10_000n);
+  const bucket = bucketFor(`${flagKey}:${targetingKey}`);
   let total = 0;
   for (const allocation of allocations) {
     total += Number(allocation.weight);
