@@ -64,7 +64,7 @@ test('revision guard advances before a cached snapshot is installed', async () =
   try {
     const data = await snapshot(4, 4);
     const cacheConfig = resolveConfig({ project: 'conformance', environment: 'test', cacheDir, telemetry: { disabled: true } });
-    await saveCache(cacheConfig, new Snapshot(data));
+    await saveCache(cacheConfig, new Snapshot(sealSnapshot(data)));
     const guard = new MemoryGuard();
     const provider = new GFeatureProvider({
       project: 'conformance', environment: 'test', cacheDir,
@@ -96,33 +96,17 @@ async function snapshot(revision: number, value: number): Promise<JsonObject> {
   return data;
 }
 
-test('revoking a key during the revision guard prevents installing its candidate', async () => {
-  const active = generateKeyPairSync('ed25519');
-  const retiring = generateKeyPairSync('ed25519');
-  let response = sealSnapshot(await snapshot(1, 1), 'active', active.privateKey);
-  let entered!: () => void;
-  let resume!: () => void;
-  const checking = new Promise<void>((done) => { entered = done; });
-  const paused = new Promise<void>((done) => { resume = done; });
+test('signed network candidates cannot advance the revision guard', async () => {
+  const keys = generateKeyPairSync('ed25519');
+  const signed = sealSnapshot(await snapshot(2, 2), 'retiring', keys.privateKey);
+  const revisions: number[] = [];
   const provider = new GFeatureProvider({
-    project: 'conformance', environment: 'test', endpoint: 'https://flags.example.test', disableSse: true,
-    requireSignedSnapshots: true, trustedSigningKeys: { active: active.publicKey, retiring: retiring.publicKey },
-    transport: { fetch: async () => Response.json(response) },
-    snapshotRevisionGuard: { async checkAndAdvance(checkpoint) {
-      if (checkpoint.revision === 2) { entered(); await paused; }
-    } },
+    project: String(signed.project), environment: String(signed.environment), endpoint: 'https://example.invalid',
+    disableSse: true, transport: { fetch: async () => Response.json(signed) },
+    snapshotRevisionGuard: { async checkAndAdvance(checkpoint) { revisions.push(checkpoint.revision); } },
   });
   try {
-    await provider.initialize();
-    response = sealSnapshot(await snapshot(2, 2), 'retiring', retiring.privateKey);
-    const refresh = provider.refresh();
-    await checking;
-    provider.updateTrustedSigningKeys({ active: active.publicKey });
-    resume();
-    await assert.rejects(refresh, /not trusted/);
-    assert.equal(provider.diagnostics().revision, 1);
-  } finally {
-    resume();
-    await provider.onClose();
-  }
+    await assert.rejects(provider.initialize(), /signing is disabled/);
+    assert.deepEqual(revisions, []);
+  } finally { await provider.onClose(); }
 });

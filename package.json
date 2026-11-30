@@ -1,6 +1,6 @@
 {
   "name": "@cloudcare/gfeature-node",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "GFeature OpenFeature provider for Node.js",
   "type": "module",
   "main": "./dist/index.js",
@@ -13,6 +13,7 @@
   },
   "files": [
     "dist",
+    "examples/read-flag.mjs",
     "README.md"
   ],
   "engines": {

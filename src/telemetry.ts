@@ -11,12 +11,14 @@ import {
 import type { EvaluationDetails, FlagValue, Hook, HookContext } from '@openfeature/server-sdk';
 import type { ResolvedConfig } from './config.js';
 import type { Resolution } from './types.js';
+import { DataKitMeter } from './datakit-metrics.js';
 import { VERSION } from './version.js';
 
 const NAME = 'gfeature-node';
 
 export class Telemetry {
   readonly enabled: boolean;
+  readonly direct: DataKitMeter | undefined;
   private readonly base: Attributes;
   private readonly tracer;
   private readonly evaluations;
@@ -41,7 +43,8 @@ export class Telemetry {
     const tracerProvider = config.telemetry.tracerProvider as TracerProvider | undefined;
     const meterProvider = config.telemetry.meterProvider as MeterProvider | undefined;
     this.tracer = tracerProvider?.getTracer(NAME, VERSION) ?? trace.getTracer(NAME, VERSION);
-    const meter = meterProvider?.getMeter(NAME, VERSION) ?? metrics.getMeter(NAME, VERSION);
+    this.direct = this.enabled ? DataKitMeter.configured() : undefined;
+    const meter = this.direct ?? meterProvider?.getMeter(NAME, VERSION) ?? metrics.getMeter(NAME, VERSION);
     this.evaluations = meter.createCounter('gfeature.evaluations');
     this.evaluationDuration = meter.createHistogram('gfeature.evaluation.duration', { unit: 'ms' });
     this.refreshes = meter.createCounter('gfeature.snapshot.refreshes');
@@ -106,7 +109,8 @@ export class Telemetry {
 
   recordSseEvent(type: string): void {
     if (!this.enabled) return;
-    const attributes = { ...this.base, 'gfeature.sse.event_type': type };
+    const label = type === 'snapshot' ? 'snapshot' : 'other';
+    const attributes = { ...this.base, 'gfeature.sse.event_type': label };
     this.sseEvents.add(1, attributes);
     trace.getActiveSpan()?.addEvent('gfeature.sse.event', attributes);
   }

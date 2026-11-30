@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { FirstSuccessfulStrategy, InMemoryProvider, MultiProvider, OpenFeature, ProviderStatus as OpenFeatureProviderStatus, type EvaluationContext } from '@openfeature/server-sdk';
 import { metrics, trace, type MeterProvider, type TracerProvider } from '@opentelemetry/api';
-import { GFeatureProvider, Mode, ProviderState, resolveConfig } from '../src/index.js';
+import { GFeatureProvider, Mode, ProviderState, resolveConfig, sealSnapshot } from '../src/index.js';
 import { contextObject } from '../src/ofrep.js';
 import type { JsonObject, TrackingEvent } from '../src/types.js';
 
@@ -336,7 +336,7 @@ test('DataWay fetches the configured project and environment after public config
       assert.equal(url.searchParams.has('token'), false);
       assert.equal(new Headers(init.headers).get('X-Token'), 'example');
       assert.equal(new Headers(init.headers).has('Authorization'), false);
-      return Response.json(vectors.snapshot);
+      return Response.json(sealSnapshot(vectors.snapshot));
     } },
   });
   const provider = new GFeatureProvider(resolved);

@@ -157,7 +157,8 @@ export class GFeatureProvider implements Provider {
     const acquire = async (owner: Provider, context?: EvaluationContext) => {
       if (closing) throw new Error('provider is shut down');
       owners.add(owner);
-      await initialize(context);
+      try { await initialize(context); }
+      catch (error) { owners.delete(owner); throw error; }
     };
     const release = async (owner: Provider) => {
       owners.delete(owner);
@@ -199,6 +200,7 @@ export class GFeatureProvider implements Provider {
       ...this.pendingTracks,
     ]);
     await closing;
+    await this.telemetry.direct?.flush();
   }
 
   resolveBooleanEvaluation(flagKey: string, defaultValue: boolean, context: EvaluationContext, _logger: Logger): Promise<ResolutionDetails<boolean>> {
@@ -217,7 +219,7 @@ export class GFeatureProvider implements Provider {
     return this.resolveTyped(flagKey, defaultValue as JsonValue, context, 'object') as Promise<ResolutionDetails<T>>;
   }
 
-  track(trackingEventName: string, context: EvaluationContext, trackingEventDetails: TrackingEventDetails): void {
+  track(trackingEventName: string, context: EvaluationContext, trackingEventDetails: TrackingEventDetails = {}): void {
     if (paymentDispatch?.context === context) { paymentDispatch.children.push(this); return; }
     if (!this.runtime.readyForEvaluation()) {
       const error = new Error('provider is not initialized');
@@ -279,7 +281,7 @@ export class GFeatureProvider implements Provider {
       if (!this.runtime.readyForEvaluation()) return errorResolution(defaultValue, 'PROVIDER_NOT_READY', 'provider is not initialized');
       const result = this.config.mode === Mode.RemoteOfrep
         ? await this.ofrep.evaluate(flagKey, defaultValue, normalized)
-        : this.runtime.evaluate(flagKey, defaultValue, normalized);
+        : await this.runtime.evaluate(flagKey, defaultValue, normalized);
       if (!result.errorCode && !matchesRuntimeType(result.value, type)) {
         return errorResolution(defaultValue, 'TYPE_MISMATCH', `resolved value is not ${type}`);
       }

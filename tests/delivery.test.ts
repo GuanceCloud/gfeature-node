@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { ProviderEvents, type EventDetails } from '@openfeature/server-sdk';
-import { GFeatureProvider, ProviderState, SnapshotSource } from '../src/index.js';
+import { GFeatureProvider, ProviderState, sealSnapshot, SnapshotSource } from '../src/index.js';
 import type { SnapshotRuntime } from '../src/runtime.js';
 import { consumeSse } from '../src/sse.js';
 import type { JsonObject } from '../src/types.js';
@@ -27,6 +26,7 @@ test('rejected SSE handshakes cancel response bodies', async () => {
         response: new Response(body, { status: candidate.status, headers: { 'content-type': candidate.contentType } }),
         release() { released = true; },
       }) },
+      cacheStateForStream: () => ({ epoch: '', emptyRevision: 0 }),
       currentSnapshot: () => undefined,
       setSseConnected() {},
       recordSseEvent() {},
@@ -51,6 +51,7 @@ test('SSE abort cancels a pending reader without awaiting source cleanup', async
   const runtime = {
     config: { endpoint: 'https://flags.example.test', project: 'demo', environment: 'test', maxSseEventBytes: 1_024 },
     transport: { stream: async () => ({ response: new Response(body, { headers: { 'content-type': 'text/event-stream' } }), release() {} }) },
+    cacheStateForStream: () => ({ epoch: '', emptyRevision: 0 }),
     currentSnapshot: () => undefined,
     setSseConnected(value: boolean) { if (value) connected(); },
     recordSseEvent() {},
@@ -82,6 +83,7 @@ test('SSE error cleanup is interrupted by a later shutdown abort', async () => {
       response: new Response(body, { status: 503, headers: { 'content-type': 'text/event-stream' } }),
       release() { released = true; },
     }) },
+    cacheStateForStream: () => ({ epoch: '', emptyRevision: 0 }),
     currentSnapshot: () => undefined,
     setSseConnected() {},
     recordSseEvent() {},
@@ -105,6 +107,7 @@ test('SSE event limit counts empty data lines', async () => {
   const runtime = {
     config: { endpoint: 'https://flags.example.test', project: 'demo', environment: 'test', maxSseEventBytes: 1_024 },
     transport: { stream: async () => ({ response: new Response(stream, { headers: { 'content-type': 'text/event-stream' } }), release() {} }) },
+    cacheStateForStream: () => ({ epoch: '', emptyRevision: 0 }),
     currentSnapshot: () => undefined,
     setSseConnected() {},
     recordSseEvent() {},
@@ -124,6 +127,7 @@ test('SSE line limit applies to one-byte network chunks', async () => {
   const runtime = {
     config: { endpoint: 'https://flags.example.test', project: 'demo', environment: 'test', maxSseEventBytes: 1_024 },
     transport: { stream: async () => ({ response: new Response(stream, { headers: { 'content-type': 'text/event-stream' } }), release() {} }) },
+    cacheStateForStream: () => ({ epoch: '', emptyRevision: 0 }),
     currentSnapshot: () => undefined,
     setSseConnected() {},
     recordSseEvent() {},
@@ -142,6 +146,7 @@ test('one network chunk may contain many bounded SSE events', async () => {
   const runtime = {
     config: { endpoint: 'https://flags.example.test', project: 'demo', environment: 'test', maxSseEventBytes: 1_024 },
     transport: { stream: async () => ({ response: new Response(stream, { headers: { 'content-type': 'text/event-stream' } }), release() {} }) },
+    cacheStateForStream: () => ({ epoch: '', emptyRevision: 0 }),
     currentSnapshot: () => undefined,
     setSseConnected() {},
     recordSseEvent() {},
@@ -161,6 +166,7 @@ test('malformed SSE revision types never trigger refresh', async () => {
   const runtime = {
     config: { endpoint: 'https://flags.example.test', project: 'demo', environment: 'test', maxSseEventBytes: 1_024 },
     transport: { stream: async () => ({ response: new Response(stream, { headers: { 'content-type': 'text/event-stream' } }), release() {} }) },
+    cacheStateForStream: () => ({ epoch: '', emptyRevision: 0 }),
     currentSnapshot: () => undefined,
     setSseConnected() {},
     recordSseEvent() {},
@@ -181,7 +187,7 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
     if (request.url?.endsWith('/snapshot')) {
       requests++;
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify(current));
+      response.end(JSON.stringify(sealSnapshot(current)));
       return;
     }
     if (request.url?.endsWith('/events')) {
@@ -260,7 +266,7 @@ test('future cache timestamps fail closed instead of extending stale use', async
   const base = JSON.parse(await readFile(new URL('testdata/evaluator-v1/vectors.json', ROOT), 'utf8')) as JsonObject;
   const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-node-future-'));
   const cachePath = join(cacheDir, 'conformance-test.json');
-  await writeFile(cachePath, JSON.stringify(base.snapshot));
+  await writeFile(cachePath, JSON.stringify(sealSnapshot(base.snapshot as JsonObject)));
   const future = new Date(Date.now() + 60_000);
   await utimes(cachePath, future, future);
   const provider = new GFeatureProvider({ project: 'conformance', environment: 'test', cacheDir, telemetry: { disabled: true } });
@@ -280,7 +286,7 @@ test('snapshot generated time prevents a fresh cache mtime from extending stale 
   const cached = structuredClone(base.snapshot as JsonObject);
   cached.generatedAt = new Date(Date.now() - 60_000).toISOString();
   const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-node-generated-'));
-  await writeFile(join(cacheDir, 'conformance-test.json'), JSON.stringify(cached));
+  await writeFile(join(cacheDir, 'conformance-test.json'), JSON.stringify(sealSnapshot(cached)));
   const provider = new GFeatureProvider({
     project: 'conformance', environment: 'test', cacheDir, maxStaleMs: 1_000, telemetry: { disabled: true },
   });
@@ -295,35 +301,10 @@ test('snapshot generated time prevents a fresh cache mtime from extending stale 
   }
 });
 
-test('cache loaded during a trust update is verified against the new keys before install', async () => {
-  const vector = JSON.parse(await readFile(new URL('testdata/integrity-v1/vector.json', ROOT), 'utf8')) as JsonObject;
-  const signed = structuredClone(vector.snapshot as JsonObject);
-  signed.integrity = {
-    algorithm: 'sha256', canonicalization: 'JCS', checksum: String(vector.expectedChecksum),
-    keyId: String(vector.keyId), signatureAlgorithm: 'ed25519', signature: String(vector.expectedSignature),
-  };
-  const seed = Buffer.from(String(vector.seedBase64), 'base64');
-  const privateKey = createPrivateKey({
-    key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8',
-  });
-  const oldKey = createPublicKey(privateKey);
-  const nextKey = generateKeyPairSync('ed25519').publicKey;
-  const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-node-trust-'));
-  await writeFile(join(cacheDir, 'integrity-test.json'), JSON.stringify(signed));
-  const provider = new GFeatureProvider({
-    project: 'integrity', environment: 'test', cacheDir, requireSignedSnapshots: true,
-    trustedSigningKeys: { [String(vector.keyId)]: oldKey },
-    logger: { debug() {}, info() {}, warn() {}, error() {} }, telemetry: { disabled: true },
-  });
-  try {
-    const initializing = provider.initialize({});
-    provider.updateTrustedSigningKeys({ next: nextKey });
-    await assert.rejects(initializing, /no valid snapshot/);
-    assert.equal(provider.diagnostics().revision, 0);
-  } finally {
-    await provider.onClose();
-    await rm(cacheDir, { recursive: true, force: true });
-  }
+test('runtime trust changes are unsupported even with an empty bundle', async () => {
+  const provider = new GFeatureProvider({ project: 'demo', environment: 'test', endpoint: 'https://example.invalid' });
+  try { assert.throws(() => provider.updateTrustedSigningKeys({}), /signing is disabled/); }
+  finally { await provider.onClose(); }
 });
 
 function revision(source: JsonObject, value: number, etag: string, flagValue: number): JsonObject {

@@ -2,6 +2,7 @@ import type { SnapshotRuntime } from './runtime.js';
 import { parseJsonObject } from './strict-json.js';
 
 export async function consumeSse(runtime: SnapshotRuntime, signal: AbortSignal): Promise<void> {
+  const state = runtime.cacheStateForStream();
   const current = runtime.currentSnapshot();
   const headers: Record<string, string> = { accept: 'text/event-stream' };
   if (current) headers['last-event-id'] = String(current.revision);
@@ -16,14 +17,26 @@ export async function consumeSse(runtime: SnapshotRuntime, signal: AbortSignal):
   let abortReader: (() => void) | undefined;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const encoder = new TextEncoder();
-  const lineBuffer = new Uint8Array(runtime.config.maxSseEventBytes);
+  const maxBytes = runtime.config.maxSseEventBytes;
+  let lineBuffer = new Uint8Array(Math.min(4096, maxBytes));
   let lineLength = 0;
   let eventType = '';
-  let dataBuffer: Uint8Array | undefined;
+  let dataBuffer = new Uint8Array(Math.min(4096, maxBytes));
   let dataLength = 0;
   let hasData = false;
   let dataBytes = 0;
+  const ensureCapacity = (buffer: Uint8Array<ArrayBuffer>, needed: number): Uint8Array<ArrayBuffer> => {
+    if (needed <= buffer.length) return buffer;
+    let nextLength = buffer.length;
+    while (nextLength < needed) nextLength = Math.min(maxBytes, nextLength * 2);
+    const grown = new Uint8Array(nextLength);
+    grown.set(buffer);
+    return grown;
+  };
   try {
+    if (!signal.aborted && (response.status === 401 || response.status === 403)) {
+      await runtime.rejectStreamAuthorization(state, response.status);
+    }
     if (!response.ok || !response.body) throw new Error(`SSE endpoint returned HTTP ${response.status}`);
     if (!(response.headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream')) throw new Error('SSE endpoint returned an invalid content type');
     runtime.setSseConnected(true);
@@ -41,7 +54,8 @@ export async function consumeSse(runtime: SnapshotRuntime, signal: AbortSignal):
         const newline = value.indexOf(0x0a, start);
         const end = newline < 0 ? value.length : newline;
         const fragment = value.subarray(start, end);
-        if (lineLength + fragment.length > lineBuffer.length) throw new Error('SSE line exceeds configured limit');
+        if (lineLength + fragment.length > maxBytes) throw new Error('SSE line exceeds configured limit');
+        lineBuffer = ensureCapacity(lineBuffer, lineLength + fragment.length);
         lineBuffer.set(fragment, lineLength);
         lineLength += fragment.length;
         if (newline < 0) break;
@@ -50,10 +64,9 @@ export async function consumeSse(runtime: SnapshotRuntime, signal: AbortSignal):
         lineLength = 0;
         start = newline + 1;
         if (!line) {
-          const data = hasData ? decoder.decode(dataBuffer!.subarray(0, dataLength)) : '';
+          const data = hasData ? decoder.decode(dataBuffer.subarray(0, dataLength)) : '';
           await dispatch(runtime, eventType, data);
           eventType = '';
-          dataBuffer = undefined;
           dataLength = 0;
           hasData = false;
           dataBytes = 0;
@@ -66,9 +79,12 @@ export async function consumeSse(runtime: SnapshotRuntime, signal: AbortSignal):
         if (content.startsWith(' ')) content = content.slice(1);
         if (field === 'event') eventType = content;
         if (field === 'data') {
-          dataBytes += Buffer.byteLength(content) + 1;
-          if (dataBytes > runtime.config.maxSseEventBytes) throw new Error('SSE event exceeds configured limit');
-          dataBuffer ??= new Uint8Array(runtime.config.maxSseEventBytes);
+          const contentBytes = Buffer.byteLength(content);
+          dataBytes += contentBytes + 1;
+          if (dataBytes > maxBytes) throw new Error('SSE event exceeds configured limit');
+          const needed = dataLength + (hasData ? 1 : 0) + contentBytes;
+          if (needed > maxBytes) throw new Error('SSE event exceeds configured limit');
+          dataBuffer = ensureCapacity(dataBuffer, needed);
           if (hasData) dataBuffer[dataLength++] = 0x0a;
           const encoded = encoder.encodeInto(content, dataBuffer.subarray(dataLength));
           if (encoded.read !== content.length) throw new Error('SSE event exceeds configured limit');

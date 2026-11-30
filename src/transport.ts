@@ -29,7 +29,9 @@ export class Transport {
     this.http = config.transport ?? new FetchHttpTransport();
   }
 
-  async request(method: string, url: string, body?: unknown, extraHeaders: Record<string, string> = {}): Promise<HttpResponseData> {
+  async request(
+    method: string, url: string, body?: unknown, extraHeaders: Record<string, string> = {}, responseKind?: 'snapshot',
+  ): Promise<HttpResponseData> {
     let payload: string | undefined;
     if (body !== undefined) {
       payload = JSON.stringify(body);
@@ -46,9 +48,19 @@ export class Transport {
         signal: deadline.signal,
         redirect: 'error',
       }), deadline.signal);
-      const responseBody = await abortable(
-        () => boundedRead(response.body, this.config.maxPayloadBytes), deadline.signal,
-      );
+      let responseBody: Uint8Array;
+      if (responseKind !== 'snapshot' || response.status === 200) {
+        responseBody = await abortable(() => boundedRead(response.body, this.config.maxPayloadBytes, deadline.signal), deadline.signal);
+      } else if (response.status === 404) {
+        // A damaged or oversized error body is an ordinary 404. Authorization
+        // decisions must not be lost because the body could not be read.
+        responseBody = await abortable(
+          () => boundedRead(response.body, Math.min(4096, this.config.maxPayloadBytes), deadline.signal), deadline.signal,
+        ).catch(() => new Uint8Array());
+      } else {
+        void response.body?.cancel().catch(() => undefined);
+        responseBody = new Uint8Array();
+      }
       return { status: response.status, headers: response.headers, body: responseBody };
     } finally {
       deadline.cleanup();
@@ -87,7 +99,9 @@ export class Transport {
       if (/[\r\n]/.test(token)) throw new Error('authorization token contains a newline');
       headers['x-token'] = token;
     }
-    propagation.inject(context.active(), headers);
+    if (!this.config.telemetry.disabled) {
+      propagation.inject(context.active(), headers);
+    }
     return headers;
   }
 }
@@ -127,13 +141,17 @@ export function parseObject(response: HttpResponseData): Record<string, unknown>
   }
 }
 
-async function boundedRead(stream: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array> {
+async function boundedRead(stream: ReadableStream<Uint8Array> | null, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
   if (!stream) return new Uint8Array();
   const reader = stream.getReader();
+  const onAbort = (): void => { void reader.cancel(signal?.reason).catch(() => undefined); };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let length = 0;
   try {
     while (true) {
+      if (signal?.aborted) throw signal.reason ?? new Error('request aborted');
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
@@ -141,6 +159,7 @@ async function boundedRead(stream: ReadableStream<Uint8Array> | null, limit: num
       chunks.push(value);
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
   const result = new Uint8Array(length);

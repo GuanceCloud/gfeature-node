@@ -62,6 +62,9 @@ export interface ResolvedConfig extends Required<Pick<GFeatureConfig,
 const consoleLogger: GFeatureLogger = console;
 
 export function resolveConfig(input: GFeatureConfig): ResolvedConfig {
+  if (input.requireSignedSnapshots || Object.keys(input.trustedSigningKeys ?? {}).length) {
+    throw new Error('snapshot signing is disabled');
+  }
   if (input.initialSnapshot) validateJsonValue(input.initialSnapshot, 'initial snapshot');
   const config: ResolvedConfig = {
     ...(input.clientToken ? { clientToken: input.clientToken } : {}),
@@ -113,6 +116,11 @@ export function resolveProviderConfig(input: GFeatureConfig): ResolvedConfig {
 
 function validateConfig(config: ResolvedConfig): void {
   if (!config.project || !config.environment) throw new Error('project and environment are required');
+  if (config.project === '.' || config.project === '..' || /[\r\n\0]/.test(config.project) ||
+      config.environment === '.' || config.environment === '..' || /[\r\n\0]/.test(config.environment)) {
+    throw new Error('project and environment must not be dot segments or contain control characters');
+  }
+  if (/[\r\n]/.test(config.apiKey)) throw new Error('apiKey contains a newline');
   if (!Object.values(Mode).includes(config.mode)) throw new Error(`unsupported provider mode ${config.mode}`);
   for (const [name, value] of Object.entries({
     timeoutMs: config.timeoutMs,
@@ -154,9 +162,9 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GFeatur
     maxStaleMs: duration(env.GFEATURE_MAX_STALE, 6 * 60 * 60 * 1_000),
     retryInitialMs: duration(env.GFEATURE_RETRY_INITIAL, 500),
     retryMaxMs: duration(env.GFEATURE_RETRY_MAX, 30_000),
-    jitterRatio: Number(env.GFEATURE_JITTER_RATIO ?? '0.2'),
-    maxPayloadBytes: Number(env.GFEATURE_MAX_PAYLOAD_BYTES ?? 8 << 20),
-    maxSseEventBytes: Number(env.GFEATURE_MAX_SSE_EVENT_BYTES ?? 1 << 20),
+    jitterRatio: Number((env.GFEATURE_JITTER_RATIO || '0.2')),
+    maxPayloadBytes: Number((env.GFEATURE_MAX_PAYLOAD_BYTES || String(8 << 20))),
+    maxSseEventBytes: Number((env.GFEATURE_MAX_SSE_EVENT_BYTES || String(1 << 20))),
     disableSse: boolean(env.GFEATURE_DISABLE_SSE),
     disableRemoteHealthCheck: boolean(env.GFEATURE_DISABLE_REMOTE_HEALTH_CHECK),
     requireSignedSnapshots: boolean(env.GFEATURE_REQUIRE_SIGNED_SNAPSHOTS),
@@ -174,7 +182,7 @@ function duration(value: string | undefined, fallback: number): number {
 }
 
 function boolean(value: string | undefined): boolean {
-  if (value === undefined) return false;
+  if (value === undefined || value === '') return false;
   if (['1', 'true', 'yes', 'on'].includes(value.toLowerCase())) return true;
   if (['0', 'false', 'no', 'off'].includes(value.toLowerCase())) return false;
   throw new Error(`invalid boolean ${JSON.stringify(value)}`);

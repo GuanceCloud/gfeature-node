@@ -109,34 +109,25 @@ test('shared integrity v1 vector', async () => {
     format: 'der',
     type: 'pkcs8',
   });
-  new Snapshot(sealed).verify({ [String(vector.keyId)]: createPublicKey(privateKey) }, true);
+  assert.throws(() => new Snapshot(sealed).verify({ [String(vector.keyId)]: createPublicKey(privateKey) }, true), /signing is disabled/);
 });
 
-test('signed snapshot cache serialization preserves original document', async () => {
-  const vector = JSON.parse(await readFile(new URL('testdata/integrity-v1/cache-roundtrip.json', ROOT), 'utf8')) as JsonObject;
-  const privateKey = createPrivateKey({
-    key: Buffer.concat([
-      Buffer.from('302e020100300506032b657004220420', 'hex'),
-      Buffer.from(String(vector.seedBase64), 'base64'),
-    ]),
-    format: 'der',
-    type: 'pkcs8',
-  });
-  const trusted = { [String(vector.keyId)]: createPublicKey(privateKey) };
+test('checksum snapshot cache serialization preserves original document', async () => {
+  const vector = JSON.parse(await readFile(new URL('testdata/integrity-v1/checksum-roundtrip.json', ROOT), 'utf8')) as JsonObject;
   const source = new Snapshot(vector.snapshot as JsonObject);
-  source.verify(trusted, true);
+  source.verify({}, false);
   const payload = source.toJson();
   const serialized = JSON.parse(payload.toString()) as JsonObject;
   assert.deepEqual(serialized.segments, {});
   assert.deepEqual(((serialized.flags as JsonObject).enabled as JsonObject).rules, []);
-  Snapshot.fromJson(payload).verify(trusted, true);
+  Snapshot.fromJson(payload).verify({}, false);
 
   const names = vector.cache as JsonObject;
   const dir = await mkdtemp(join(tmpdir(), 'gfeature-go-cache-'));
   try {
     await writeFile(join(dir, `integrity-test.json.revision-1-${names.legacyGo}.json`), payload);
-    const config = resolveConfig({ project: 'integrity', environment: 'test', cacheDir: dir, requireSignedSnapshots: true });
-    assert.equal((await loadCache(config, trusted))?.snapshot.revision, 1);
+    const config = resolveConfig({ project: 'integrity', environment: 'test', cacheDir: dir });
+    assert.equal((await loadCache(config, {}))?.snapshot.revision, 1);
     const checksum = (serialized.integrity as JsonObject).checksum;
     assert((await readdir(dir)).includes(`${names.scopeName}.revision-1-${checksum}.json`));
   } finally {

@@ -32,7 +32,7 @@ test('a verified snapshot repairs rejected cache entries', async () => {
   try {
     await writeFile(corrupt, '{not-json');
     await assert.rejects(loadCache(config, {}));
-    await assert.rejects(saveCache(config, new Snapshot({ ...snapshot(4), project: 'other' })), /scope mismatch/);
+    await assert.rejects(saveCache(config, new Snapshot(sealSnapshot({ ...snapshot(4), project: 'other' }))), /scope mismatch/);
     assert((await readdir(cacheDir)).includes(corruptName));
 
     await saveCache(config, new Snapshot(snapshot(4)));
@@ -55,21 +55,21 @@ test('cache repair fails closed on operational read errors', async () => {
   }
 });
 
-test('a newly trusted signed snapshot repairs an untrusted cache', async () => {
+test('a checksum snapshot replaces a legacy signed cache', async () => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-node-trust-repair-'));
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const trusted = { primary: publicKey };
+  const { privateKey } = generateKeyPairSync('ed25519');
+
   const config = resolveConfig({
-    project: 'demo', environment: 'test', cacheDir, trustedSigningKeys: trusted,
-    requireSignedSnapshots: true, telemetry: { disabled: true },
+    project: 'demo', environment: 'test', cacheDir,
+    telemetry: { disabled: true },
   });
   try {
-    await writeFile(join(cacheDir, cacheName(config)), JSON.stringify(snapshot(3)));
-    await assert.rejects(loadCache(config, trusted), /signature is required/);
-    const signed = new Snapshot(sealSnapshot(snapshot(4), 'primary', privateKey));
+    await writeFile(join(cacheDir, cacheName(config)), JSON.stringify(sealSnapshot(snapshot(3), 'primary', privateKey)));
+    await assert.rejects(loadCache(config, {}), /signing is disabled/);
+    const replacement = new Snapshot(sealSnapshot(snapshot(4)));
 
-    await saveCache(config, signed, trusted);
-    assert.equal((await loadCache(config, trusted))?.snapshot.revision, 4);
+    await saveCache(config, replacement, {});
+    assert.equal((await loadCache(config, {}))?.snapshot.revision, 4);
   } finally {
     await rm(cacheDir, { recursive: true, force: true });
   }
@@ -107,7 +107,7 @@ test('scopes with identical legacy names retain independent revisions', async ()
   ];
   try {
     for (const [i, config] of configs.entries()) {
-      await saveCache(config, new Snapshot({ ...snapshot(i + 1), project: config.project, environment: config.environment }));
+      await saveCache(config, new Snapshot(sealSnapshot({ ...snapshot(i + 1), project: config.project, environment: config.environment })));
     }
     for (const [i, config] of configs.entries()) assert.equal((await loadCache(config, {}))?.snapshot.revision, i + 1);
   } finally {
@@ -165,7 +165,7 @@ test('shared cache fails closed on equal-revision conflicts and a higher revisio
     await saveCache(config, new Snapshot(snapshot(7)));
     const conflict = snapshot(7);
     conflict.etag = 'conflicting-revision-7';
-    await writeFile(join(cacheDir, 'demo-test.json'), JSON.stringify(conflict));
+    await writeFile(join(cacheDir, 'demo-test.json'), JSON.stringify(sealSnapshot(conflict)));
     await assert.rejects(loadCache(config, {}), /conflicting immutable content/);
     await saveCache(config, new Snapshot(snapshot(8)));
     assert.equal((await loadCache(config, {}))?.snapshot.revision, 8);
@@ -175,9 +175,9 @@ test('shared cache fails closed on equal-revision conflicts and a higher revisio
 });
 
 function snapshot(revision: number): JsonObject {
-  return {
+  return sealSnapshot({
     schemaVersion: 1, evaluatorVersion: 1, project: 'demo', environment: 'test', revision,
     etag: `snapshot-${revision}`,
     flags: { feature: { key: 'feature', type: 'boolean', enabled: true, offVariant: 'off', variants: { on: true, off: false } } },
-  };
+  });
 }

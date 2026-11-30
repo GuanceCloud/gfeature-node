@@ -5,10 +5,10 @@ GFeature snapshot and OFREP contracts. It targets Node.js
 20+, `@openfeature/server-sdk` 1.22.x, OpenFeature specification 0.8.0,
 snapshot schema 1, evaluator 1, and integrity 1.
 
-Build the installable package from the Node.js SDK's GitHub repository:
+Stable releases start at `0.3.0`. Once its GitHub tag is available, build the package from that tag.
 
 ```bash
-git clone --depth 1 git@github.com:GuanceCloud/gfeature-node.git
+git clone --depth 1 --branch v0.3.0 git@github.com:GuanceCloud/gfeature-node.git
 cd gfeature-node
 npm ci
 npm run build
@@ -22,7 +22,7 @@ In the same shell, change to your application directory and install the tarball:
 npm install "$pack_dir"/cloudcare-gfeature-node-*.tgz @openfeature/server-sdk
 ```
 
-**Guance platform integration requires OpenTelemetry export to DataKit.**
+**For the default OTel metrics path and for tracing, configure OpenTelemetry.**
 Initialize Beacon or an OpenTelemetry SDK before creating the GFeature
 Provider. Enable Metrics export for evaluation counts and latency, and Trace
 export for evaluation spans.
@@ -30,6 +30,90 @@ export for evaluation spans.
 - [Install and configure Beacon or OpenTelemetry](#beacon-and-opentelemetry)
 - [Register the Provider and read a flag](#read-your-first-flag)
 - [Verify in Guance](#verify-the-evaluation)
+
+## Send metrics to the gfeature measurement
+
+For both local snapshot and remote OFREP evaluation, set these variables before
+starting the application. Use your DataKit HTTP writer and your application service name.
+
+```sh
+export GFEATURE_METRICS_EXPORTER=datakit
+export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
+export OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+```
+
+Set the four [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
+
+From the Node.js SDK directory containing `package.json`, build the provider for the [Node.js example](examples/read-flag.mjs).
+
+```sh
+npm ci
+npm run build
+```
+
+```sh
+GFEATURE_MODE=local_snapshot node examples/read-flag.mjs
+GFEATURE_MODE=remote_ofrep node examples/read-flag.mjs
+```
+
+Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
+
+In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
+time window. Filter on `service` and `gfeature_outcome=success`, then group by
+`feature_flag_result_variant`. Each point contains the increment for that
+interval. Duration fields use milliseconds and include cumulative buckets.
+
+The SDK flushes about ten seconds after the first sample in a window and at
+provider shutdown. Close the provider before exiting a short-lived process.
+
+The default `otel` mode delegates metrics to your application's OpenTelemetry
+provider. With DataKit's default OTLP mapping, select `otel_service` for that
+mode and for data collected before switching. Traces use your application's
+OpenTelemetry tracer in both modes. To roll back, set `GFEATURE_METRICS_EXPORTER=otel`
+and switch the dashboard back at the same time.
+
+## Local and remote evaluation
+
+[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its four
+`GFEATURE_*` connection settings. For a published flag, set the following in your application
+shell and substitute its Boolean flag key in the example.
+
+```sh
+export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
+export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
+export GFEATURE_PROJECT='<YOUR_WORKSPACE_UUID>'
+export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
+```
+
+Save this as `read-flag.mjs` in the application where you installed the provider.
+
+```js
+import { OpenFeature } from '@openfeature/server-sdk';
+import { GFeatureProvider, loadConfigFromEnv } from '@cloudcare/gfeature-node';
+
+try {
+  await OpenFeature.setProviderAndWait(new GFeatureProvider(loadConfigFromEnv()));
+  const context = { targetingKey: 'user-42', plan: 'pro' };
+  const result = await OpenFeature.getClient().getBooleanDetails('demo.enabled', false, context);
+  console.log(`${result.value} / ${result.variant} / ${result.reason}`);
+} finally {
+  await OpenFeature.close();
+}
+```
+
+**Local snapshot.** The provider downloads the snapshot and evaluates the rule in your process.
+
+```sh
+GFEATURE_MODE=local_snapshot node read-flag.mjs
+```
+
+**Remote OFREP.** The provider sends the flag key and evaluation context to the endpoint for each read.
+
+```sh
+GFEATURE_MODE=remote_ofrep node read-flag.mjs
+```
+
+With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
 
 ## Beacon and OpenTelemetry
 
@@ -79,7 +163,7 @@ The example uses the mock as its flag source. For your application, use
 the published project and environment in [Guance DataWay](#guance-dataway).
 
 ```bash
-export GFEATURE_ENDPOINT=http://127.0.0.1:8080
+export GFEATURE_ENDPOINT='<YOUR_LOCAL_MOCK_ORIGIN>'
 export GFEATURE_CLIENT_TOKEN=local-example
 export GFEATURE_PROJECT=demo
 export GFEATURE_ENVIRONMENT=development
@@ -243,7 +327,7 @@ the span error status and record an exception.
 The three span events attach to the active span when available and carry the
 same attributes as their corresponding counters.
 
-In Guance Metrics, select `otel_service` and the `gfeature.evaluations` field.
+In Guance Metrics with the default OTel exporter, select `otel_service` and the `gfeature.evaluations` field.
 For evaluation counts per flag and variant, group by the extracted tags
 `feature_flag_key` and `feature_flag_result_variant` when they are available.
 DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
@@ -254,8 +338,15 @@ See [DataKit tag and metric conversion](https://docs.guance.com/integrations/ope
 
 `Mode.LocalSnapshot` validates and evaluates snapshots in-process. It supports
 segments, prerequisites, time windows, percentage allocation, polling, SSE,
-ETag, atomic disk cache, stale/max-stale handling, monotonic revisions,
-SHA-256/JCS checksums, and Ed25519 signatures.
+ETag, atomic disk cache, stale/max-stale handling, and monotonic revisions.
+Network and cache reads require an RFC 8785 JCS/SHA-256 checksum. The SDK accepts checksum-only delivery. Signed snapshots, nonempty trust bundles and attempts to enable Ed25519 verification are rejected.
+
+Snapshot or SSE authorization failures (HTTP 401/403) discard the active
+snapshot and retire its disk-cache generation. A confirmed `404 VIEW_EMPTY`
+records the published empty revision, so a snapshot at or below that revision
+cannot be restored. Temporary snapshot failures such as HTTP 429/503 can still
+use a previously verified snapshot within the stale limit. The disk markers
+are compatible with current Go providers that use the same cache scope.
 
 Set `snapshotRevisionGuard` to an application-owned durable implementation when
 replacement of the whole cache must not permit rollback. Its
@@ -268,8 +359,7 @@ through OFREP. Set `disableRemoteHealthCheck` only when another startup gate
 already proves center availability.
 
 The Provider supplies an OpenFeature hook, Provider events, tracking, and
-shutdown. `diagnostics()`, `refresh()`, `checkHealth()`, and
-`updateTrustedSigningKeys()` are GFeature extensions.
+shutdown. `diagnostics()`, `refresh()` and `checkHealth()` are GFeature extensions.
 
 Run `npm run verify` before publishing.
 

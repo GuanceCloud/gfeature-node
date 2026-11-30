@@ -16,6 +16,9 @@ export class OfrepClient {
   }
 
   async evaluate<T extends JsonValue>(flagKey: string, defaultValue: T, context: JsonObject): Promise<Resolution<T>> {
+    if (!flagKey || flagKey === '.' || flagKey === '..' || /[\r\n\0]/.test(flagKey)) {
+      return errorResolution(defaultValue, 'FLAG_NOT_FOUND', 'invalid flag key');
+    }
     let response;
     try {
       response = await this.transport.request('POST', `${this.config.endpoint}/ofrep/v1/evaluate/flags/${encodeURIComponent(flagKey)}`, { context });
@@ -77,7 +80,14 @@ function normalizeContextValue(value: unknown, depth: number, active: WeakSet<ob
   if (active.has(value)) throw new Error('evaluation context contains a circular value');
   active.add(value);
   try {
-    if (Array.isArray(value)) return value.map((entry) => normalizeContextValue(entry, depth + 1, active, work));
+    if (Array.isArray(value)) {
+      const normalized = new Array<unknown>(value.length);
+      for (let index = 0; index < value.length; index++) {
+        if (!(index in value)) throw new Error('evaluation context contains a sparse array');
+        normalized[index] = normalizeContextValue(value[index], depth + 1, active, work);
+      }
+      return normalized;
+    }
     return Object.fromEntries(Object.entries(value)
       .map(([key, entry]) => [key, normalizeContextValue(entry, depth + 1, active, work)]));
   } finally {

@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { GFeatureProvider, SnapshotSource, type GFeatureConfig } from '../src/index.js';
+import type { JsonObject } from '../src/types.js';
+
+const logger = { debug() {}, info() {}, warn() {}, error() {} };
+
+test('Backend checksum is required for network and disk cache delivery', async (t) => {
+  const payload = await readFile(new URL('testdata/snapshot-integrity/backend-checksum.json', new URL('../../', import.meta.url)), 'utf8');
+  const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-node-backend-checksum-'));
+  t.after(() => rm(cacheDir, { recursive: true, force: true }));
+  let reply = payload;
+  let status = 200;
+  const config: GFeatureConfig = {
+    endpoint: 'https://flags.example.test', project: 'ws1', environment: 'prod', cacheDir,
+    disableSse: true, refreshIntervalMs: 3_600_000, retryInitialMs: 3_600_000, retryMaxMs: 3_600_000,
+    maxStaleMs: 3650 * 24 * 60 * 60 * 1_000, telemetry: { disabled: true }, logger,
+    transport: { fetch: async () => new Response(reply, { status }) },
+  };
+
+  const live = new GFeatureProvider(config);
+  try {
+    await live.initialize({});
+    assert.equal((await live.resolveStringEvaluation('layout', 'fallback', {}, logger)).value, '紧凑');
+
+    const { integrity, ...bare } = JSON.parse(payload) as JsonObject;
+    const metadata = integrity as JsonObject;
+    const invalid = [
+      bare,
+      { ...bare, integrity: null },
+      { ...bare, integrity: { ...metadata, algorithm: 'sha512' } },
+      { ...bare, integrity: { ...metadata, canonicalization: 'jcs' } },
+      { ...bare, integrity: { ...metadata, checksum: 'A'.repeat(64) } },
+      { ...bare, integrity: { ...metadata, signature: '' } },
+      { ...bare, revision: 6, integrity },
+    ];
+    for (const [index, candidate] of invalid.entries()) {
+      reply = JSON.stringify(candidate);
+      await assert.rejects(live.refresh());
+      assert.equal(live.diagnostics().revision, 5);
+
+      const emptyCache = await mkdtemp(join(cacheDir, `invalid-${index}-`));
+      const network = new GFeatureProvider({ ...config, cacheDir: emptyCache });
+      try { await assert.rejects(network.initialize({})); }
+      finally { await network.onClose(); }
+
+      await writeFile(join(emptyCache, 'ws1-prod.json'), reply);
+      const cached = new GFeatureProvider({ project: 'ws1', environment: 'prod', cacheDir: emptyCache, logger });
+      try { await assert.rejects(cached.initialize({})); }
+      finally { await cached.onClose(); }
+    }
+  } finally {
+    await live.onClose();
+  }
+
+  status = 503;
+  const cached = new GFeatureProvider(config);
+  try {
+    await cached.initialize({});
+    assert.equal(cached.diagnostics().snapshotSource, SnapshotSource.Cache);
+    assert.equal(cached.diagnostics().revision, 5);
+    assert.equal((await cached.resolveStringEvaluation('layout', 'fallback', {}, logger)).value, '紧凑');
+  } finally {
+    await cached.onClose();
+  }
+
+  reply = payload;
+  status = 200;
+  assert.throws(() => new GFeatureProvider({ ...config, requireSignedSnapshots: true }), /signing is disabled/);
+});
