@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { ResolvedConfig } from './config.js';
+import { matchesSnapshotScope, type ResolvedConfig } from './config.js';
 import { checkpointForSnapshot } from './revision-guard.js';
 import { matchesLegacyFingerprint } from './cache-legacy.js';
 import { Snapshot } from './snapshot.js';
@@ -167,7 +167,7 @@ async function loadCachePath(
     try {
       snapshot = Snapshot.fromJson(payload);
       snapshot.verifyDeliveredIntegrity(keys, config.requireSignedSnapshots);
-      if (snapshot.project !== config.project || snapshot.environment !== config.environment) throw new Error('cache snapshot scope mismatch');
+      if (!matchesSnapshotScope(config, snapshot)) throw new Error('cache snapshot scope mismatch');
       if (expectedRevision !== undefined && snapshot.revision !== expectedRevision) throw new Error('cache revision filename mismatch');
       if (expectedFingerprint && snapshotFingerprint(snapshot) !== expectedFingerprint) throw new Error('cache fingerprint mismatch');
     } catch (error) {
@@ -227,7 +227,7 @@ export async function saveCache(
   if (snapshot.revision <= current.emptyRevision) return;
   config = storageConfig(config, current);
   snapshot.verifyDeliveredIntegrity(keys, config.requireSignedSnapshots);
-  if (snapshot.project !== config.project || snapshot.environment !== config.environment) throw new Error('snapshot cache scope mismatch');
+  if (!matchesSnapshotScope(config, snapshot)) throw new Error('snapshot cache scope mismatch');
   await mkdir(config.cacheDir, { recursive: true, mode: 0o750 });
   const payload = snapshot.toJson();
   if (payload.byteLength > config.maxPayloadBytes) throw new Error(`snapshot exceeds ${config.maxPayloadBytes} bytes`);

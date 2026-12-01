@@ -1,15 +1,11 @@
 # GFeature Node.js Provider
 
 `@cloudcare/gfeature-node` is the Node.js OpenFeature Provider for the
-GFeature snapshot and OFREP contracts. It targets Node.js
-20+, `@openfeature/server-sdk` 1.22.x, OpenFeature specification 0.8.0,
-snapshot schema 1, evaluator 1, and integrity 1.
+GFeature snapshot and OFREP contracts. It requires Node.js 20 or later.
 
-Stable releases start at `0.3.0`. Once its GitHub tag is available, build the package from that tag.
+From the Node.js SDK directory containing `package.json`, build the package used in the examples. [Node.js SDK source](https://github.com/GuanceCloud/gfeature-node)
 
 ```bash
-git clone --depth 1 --branch v0.3.0 git@github.com:GuanceCloud/gfeature-node.git
-cd gfeature-node
 npm ci
 npm run build
 pack_dir="$(mktemp -d)"
@@ -33,16 +29,20 @@ export for evaluation spans.
 
 ## Send metrics to the gfeature measurement
 
-For both local snapshot and remote OFREP evaluation, set these variables before
-starting the application. Use your DataKit HTTP writer and your application service name.
+For local snapshot or remote OFREP evaluation, select the DataKit exporter and
+set the URL of your DataKit HTTP metric writer before starting the application.
 
 ```sh
 export GFEATURE_METRICS_EXPORTER=datakit
 export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
-export OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+# export OTEL_SERVICE_NAME=checkout-api  # Optional service label for filtering metrics.
 ```
 
-Set the four [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
+`OTEL_SERVICE_NAME` is optional. When it is unset or empty, metrics still go to
+`gfeature` and the writer omits the `service` tag. Set it to your application's
+service name to filter by service.
+
+Set the [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
 
 From the Node.js SDK directory containing `package.json`, build the provider for the [Node.js example](examples/read-flag.mjs).
 
@@ -59,31 +59,36 @@ GFEATURE_MODE=remote_ofrep node examples/read-flag.mjs
 Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
 
 In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
-time window. Filter on `service` and `gfeature_outcome=success`, then group by
+time window. Filter on `gfeature_outcome=success`, then group by
 `feature_flag_result_variant`. Each point contains the increment for that
 interval. Duration fields use milliseconds and include cumulative buckets.
 
 The SDK flushes about ten seconds after the first sample in a window and at
 provider shutdown. Close the provider before exiting a short-lived process.
 
-The default `otel` mode delegates metrics to your application's OpenTelemetry
-provider. With DataKit's default OTLP mapping, select `otel_service` for that
-mode and for data collected before switching. Traces use your application's
-OpenTelemetry tracer in both modes. To roll back, set `GFEATURE_METRICS_EXPORTER=otel`
-and switch the dashboard back at the same time.
+Tracing uses the application's OpenTelemetry tracer. To return metric export to the
+application's meter, set `GFEATURE_METRICS_EXPORTER=otel`.
 
 ## Local and remote evaluation
 
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its four
+[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
 `GFEATURE_*` connection settings. For a published flag, set the following in your application
 shell and substitute its Boolean flag key in the example.
 
 ```sh
 export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
 export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
-export GFEATURE_PROJECT='<YOUR_WORKSPACE_UUID>'
 export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
+# export GFEATURE_PROJECT=checkout  # Optional business name.
 ```
+
+Choose a name such as `checkout` or
+`growth-experiment` if you want to label SDK telemetry. The SDK sends
+`project` only when configured. Kodo uses the Client Token to select the
+workspace, so both settings read the same flags for the same environment and context.
+
+For a direct-center connection, use the project in that center’s snapshot.
+The bundled mock uses `demo`.
 
 Save this as `read-flag.mjs` in the application where you installed the provider.
 
@@ -130,8 +135,8 @@ npm install @opentelemetry/sdk-node
 [Beacon startup](#use-beacon-to-initialize-opentelemetry) is another way to
 initialize OpenTelemetry for your application. If your app already
 initializes OpenTelemetry, reuse its global tracer and meter providers.
-Check that its meter provider has an exporting reader and sends metrics to
-DataKit.
+For the checks below, GFeature writes its own metric deltas directly to DataKit.
+The application's OTLP exporters handle traces and other application metrics.
 
 ### 2. Configure DataKit and the service
 
@@ -160,7 +165,7 @@ command under **Integrations → DataKit** in your workspace.
 
 In the application shell, configure the flag source and both OTLP exporters.
 The example uses the mock as its flag source. For your application, use
-the published project and environment in [Guance DataWay](#guance-dataway).
+the published environment in [Guance DataWay](#guance-dataway).
 
 ```bash
 export GFEATURE_ENDPOINT='<YOUR_LOCAL_MOCK_ORIGIN>'
@@ -168,7 +173,9 @@ export GFEATURE_CLIENT_TOKEN=local-example
 export GFEATURE_PROJECT=demo
 export GFEATURE_ENVIRONMENT=development
 
-export OTEL_SERVICE_NAME=gfeature-node-demo
+export OTEL_SERVICE_NAME=gfeature-node-demo  # Optional. The APM example below filters by this name.
+export GFEATURE_METRICS_EXPORTER=datakit
+export GFEATURE_DATAKIT_METRICS_ENDPOINT=http://127.0.0.1:9529/v1/write/metric
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9529/otel
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export OTEL_TRACES_EXPORTER=otlp
@@ -230,18 +237,16 @@ in the service's graceful shutdown hook. See
 1. Run one of the demos above. It prints `true / on / TARGETING_MATCH`.
 2. In Guance **APM → Traces**, filter for service `gfeature-node-demo` and
    find the `gfeature.evaluate` span for `demo.enabled`.
-3. After the next metric export interval, select `otel_service` in a
-   **Metrics** chart and find `gfeature.evaluations`. Group by flag key and
-   variant to find `demo.enabled` and `on`. DataKit expands the duration
-   histogram into fields such as `gfeature.evaluation.duration_bucket`,
-   `gfeature.evaluation.duration_count`, and `gfeature.evaluation.duration_sum`.
-   [DataKit metric conversion](https://docs.guance.com/integrations/opentelemetry/)
+3. In Guance **Metrics**, select the `gfeature` measurement and filter by
+   `gfeature_outcome=success`. Sum `gfeature.evaluations`
+   over the run and group by `feature_flag_result_variant`. One successful read
+   of the demo flag adds one to `on`. For latency, inspect
+   the number of timed reads in `gfeature.evaluation.duration_count` and their
+   total milliseconds in `gfeature.evaluation.duration_sum`.
 
-If a span appears but the counter does not, check the independent
-`/otel/v1/metrics` export. For Beacon, check `OTEL_METRICS_EXPORTER=otlp`.
-For an application-owned SDK, check the meter provider, exporting reader,
-and metric exporter. Check both signal-specific endpoint overrides if the
-service is sending data to a different receiver.
+If traces arrive but counts are missing, confirm the running service has
+`GFEATURE_METRICS_EXPORTER=datakit` and that its DataKit HTTP writer accepts
+`POST /v1/write/metric`. Close the GFeature provider before the process exits.
 
 ### Use Beacon to initialize OpenTelemetry
 
@@ -327,12 +332,10 @@ the span error status and record an exception.
 The three span events attach to the active span when available and carry the
 same attributes as their corresponding counters.
 
-In Guance Metrics with the default OTel exporter, select `otel_service` and the `gfeature.evaluations` field.
-For evaluation counts per flag and variant, group by the extracted tags
-`feature_flag_key` and `feature_flag_result_variant` when they are available.
-DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
-`gfeature.evaluation.duration_count` and `gfeature.evaluation.duration_sum`.
-See [DataKit tag and metric conversion](https://docs.guance.com/integrations/opentelemetry/).
+The direct writer stores `gfeature.evaluations` in the `gfeature` measurement.
+Group by `feature_flag_key` and `feature_flag_result_variant` for evaluation counts.
+Dotted attribute names become underscore-separated tags. Instrument names retain
+their dots, as in `gfeature.evaluation.duration_count`.
 
 ## Evaluation modes and advanced configuration
 
@@ -366,5 +369,7 @@ Run `npm run verify` before publishing.
 ## Guance DataWay
 
 Set `GFEATURE_ENDPOINT` to the site URL and `GFEATURE_CLIENT_TOKEN` to the workspace
-Client Token. Set `GFEATURE_PROJECT` and `GFEATURE_ENVIRONMENT` to the published scope.
+Client Token. Set `GFEATURE_ENVIRONMENT` to the published environment key.
+`GFEATURE_PROJECT` is optional on DataWay. A direct-center connection
+uses the project configured on that center.
 See [SDK setup and the local mock](docs/sdk-setup.md#connect-through-guance-dataway).

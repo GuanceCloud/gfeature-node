@@ -14,7 +14,8 @@ import {
 import { copyTrustedKeys } from './trusted-keys.js';
 
 export interface GFeatureConfig {
-  project: string;
+  /** Optional business name with DataWay. Direct connections use the snapshot project. */
+  project?: string;
   environment: string;
   endpoint?: string;
   clientToken?: string;
@@ -68,7 +69,7 @@ export function resolveConfig(input: GFeatureConfig): ResolvedConfig {
   if (input.initialSnapshot) validateJsonValue(input.initialSnapshot, 'initial snapshot');
   const config: ResolvedConfig = {
     ...(input.clientToken ? { clientToken: input.clientToken } : {}),
-    project: input.project,
+    project: input.project ?? '',
     environment: input.environment,
     endpoint: (input.endpoint ?? '').replace(/\/+$/, ''),
     apiKey: input.apiKey ?? '',
@@ -114,8 +115,13 @@ export function resolveProviderConfig(input: GFeatureConfig): ResolvedConfig {
   return config;
 }
 
+export function matchesSnapshotScope(config: ResolvedConfig, snapshot: { project: string; environment: string }): boolean {
+  return snapshot.environment === config.environment && (Boolean(config.clientToken) || snapshot.project === config.project);
+}
+
 function validateConfig(config: ResolvedConfig): void {
-  if (!config.project || !config.environment) throw new Error('project and environment are required');
+  if (!config.environment) throw new Error('environment is required');
+  if (!config.clientToken && !config.project) throw new Error('project is required for direct access');
   if (config.project === '.' || config.project === '..' || /[\r\n\0]/.test(config.project) ||
       config.environment === '.' || config.environment === '..' || /[\r\n\0]/.test(config.environment)) {
     throw new Error('project and environment must not be dot segments or contain control characters');

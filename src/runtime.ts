@@ -1,5 +1,5 @@
 import { loadCache, persistInvalidation, readCacheState, sameCacheState, saveCache, type CacheState } from './cache.js';
-import type { ResolvedConfig } from './config.js';
+import { matchesSnapshotScope, type ResolvedConfig } from './config.js';
 import { DeliveryWorkers } from './delivery.js';
 import { changedFlagKeys, sameRevision } from './revision.js';
 import { errorResolution } from './resolution.js';
@@ -398,8 +398,8 @@ export class SnapshotRuntime {
   }
 
   private verifyScope(snapshot: Snapshot): void {
-    if (snapshot.project !== this.config.project || snapshot.environment !== this.config.environment) {
-      throw new Error(`snapshot scope is ${snapshot.project}/${snapshot.environment}, want ${this.config.project}/${this.config.environment}`);
+    if (!matchesSnapshotScope(this.config, snapshot)) {
+      throw new Error(`snapshot scope mismatch (project ${snapshot.project}, environment ${snapshot.environment})`);
     }
   }
 

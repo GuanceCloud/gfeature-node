@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { GFeatureProvider, SnapshotSource, type GFeatureConfig } from '../src/index.js';
+import { GFeatureProvider, Mode, SnapshotSource, type GFeatureConfig } from '../src/index.js';
 import type { JsonObject } from '../src/types.js';
 
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -70,4 +70,79 @@ test('Backend checksum is required for network and disk cache delivery', async (
   reply = payload;
   status = 200;
   assert.throws(() => new GFeatureProvider({ ...config, requireSignedSnapshots: true }), /signing is disabled/);
+});
+
+for (const project of ['', 'checkout']) {
+  test(`DataWay snapshot and offline cache with project ${JSON.stringify(project)}`, async (t) => {
+    const raw = await readFile(new URL('testdata/snapshot-integrity/backend-checksum.json', new URL('../../', import.meta.url)), 'utf8');
+    const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-optional-project-'));
+    t.after(() => rm(cacheDir, { recursive: true, force: true }));
+    let status = 200;
+    let requested: URL | undefined;
+    const config = {
+      endpoint: 'https://site.invalid', clientToken: 'tok', project, environment: 'prod', cacheDir,
+      refreshIntervalMs: 3_600_000, disableSse: true, logger,
+      transport: { async fetch(url: string) {
+        requested = new URL(url);
+        return new Response(raw, { status });
+      } },
+    };
+    const provider = new GFeatureProvider(config);
+    await provider.initialize({});
+    assert.equal(requested?.searchParams.get('project'), project || null);
+    assert.equal(requested?.searchParams.get('environment'), 'prod');
+    assert.equal((await provider.resolveStringEvaluation('layout', '?', {}, logger)).value, '紧凑');
+    await provider.onClose();
+    for (const override of [{ clientToken: '', project: 'other' }, { environment: 'wrong' }]) {
+      const other = new GFeatureProvider({ ...config, ...override });
+      try { await assert.rejects(other.initialize({}), /scope/); }
+      finally { await other.onClose(); }
+    }
+    status = 503;
+    const restored = new GFeatureProvider(config);
+    t.after(() => restored.onClose());
+    await restored.initialize({});
+    assert.equal(restored.diagnostics().snapshotSource, SnapshotSource.Cache);
+    assert.equal(restored.diagnostics().revision, 5);
+    for (const override of [{ endpoint: 'https://elsewhere.invalid' }, { clientToken: 'other' }]) {
+      const other = new GFeatureProvider({ ...config, ...override });
+      try { await assert.rejects(other.initialize({}), /503/); }
+      finally { await other.onClose(); }
+    }
+    status = 403;
+    await assert.rejects(restored.refresh(), /403/);
+    status = 503;
+    const denied = new GFeatureProvider(config);
+    try { await assert.rejects(denied.initialize({}), /503/); }
+    finally { await denied.onClose(); }
+  });
+}
+
+test('DataWay OFREP sends project only when provided and evaluates ordinary responses', async () => {
+  for (const project of [undefined, 'shopping']) {
+    const paths: string[] = [];
+    const config = {
+      endpoint: 'https://site.invalid', clientToken: 'tok', environment: 'prod',
+      ...(project ? { project } : {}), mode: Mode.RemoteOfrep, disableSse: true,
+      refreshIntervalMs: 3_600_000, logger,
+      transport: { async fetch(url: string) {
+        const request = new URL(url);
+        assert.equal(request.searchParams.get('project'), project ?? null);
+        assert.equal(request.searchParams.get('environment'), 'prod');
+        paths.push(request.pathname);
+        if (request.pathname.endsWith('/healthz')) return new Response();
+        const flag = { key: 'checkout', value: true, variant: 'on', reason: 'TARGETING_MATCH' };
+        return Response.json(flag);
+      } },
+    };
+    const provider = new GFeatureProvider(config);
+    try {
+      const ctx = { targetingKey: 'pro' };
+      await provider.initialize(ctx);
+      const result = await provider.resolveBooleanEvaluation('checkout', false, ctx, logger);
+      assert.equal(result.value, true);
+      assert.equal(result.variant, 'on');
+      assert.deepEqual(paths, ['/v1/gfeature/healthz', '/v1/gfeature/ofrep/v1/evaluate/flags/checkout']);
+    } finally { await provider.onClose(); }
+  }
 });
