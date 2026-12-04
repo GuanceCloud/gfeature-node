@@ -1,3 +1,4 @@
+import { makeProvider } from './metrics-fixture.js';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -39,22 +40,22 @@ test('checkpoint uses the shared JCS fingerprint', async () => {
 test('revision guard blocks replay and durable-store failure', async () => {
   const current = new Snapshot(await snapshot(8, 8));
   const guard = new MemoryGuard(checkpointForSnapshot(current));
-  const replay = new GFeatureProvider({
+  const replay = makeProvider({
     project: 'conformance', environment: 'test', initialSnapshot: await snapshot(7, 7),
-    snapshotRevisionGuard: guard, telemetry: { disabled: true },
+    snapshotRevisionGuard: guard, telemetry: {},
   });
   await assert.rejects(replay.initialize({}), /revision guard/);
 
-  const conflict = new GFeatureProvider({
+  const conflict = makeProvider({
     project: 'conformance', environment: 'test', initialSnapshot: await snapshot(8, 80),
-    snapshotRevisionGuard: guard, telemetry: { disabled: true },
+    snapshotRevisionGuard: guard, telemetry: {},
   });
   await assert.rejects(conflict.initialize({}), /immutable content/);
 
   guard.failure = new Error('checkpoint store unavailable');
-  const unavailable = new GFeatureProvider({
+  const unavailable = makeProvider({
     project: 'conformance', environment: 'test', initialSnapshot: current.data,
-    snapshotRevisionGuard: guard, telemetry: { disabled: true },
+    snapshotRevisionGuard: guard, telemetry: {},
   });
   await assert.rejects(unavailable.initialize({}), /checkpoint store unavailable/);
 });
@@ -63,12 +64,12 @@ test('revision guard advances before a cached snapshot is installed', async () =
   const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-node-guard-'));
   try {
     const data = await snapshot(4, 4);
-    const cacheConfig = resolveConfig({ project: 'conformance', environment: 'test', cacheDir, telemetry: { disabled: true } });
+    const cacheConfig = resolveConfig({ project: 'conformance', environment: 'test', cacheDir, telemetry: {} });
     await saveCache(cacheConfig, new Snapshot(sealSnapshot(data)));
     const guard = new MemoryGuard();
-    const provider = new GFeatureProvider({
+    const provider = makeProvider({
       project: 'conformance', environment: 'test', cacheDir,
-      snapshotRevisionGuard: guard, telemetry: { disabled: true },
+      snapshotRevisionGuard: guard, telemetry: {},
     });
     await provider.initialize({});
     assert.equal(guard.checkpoint?.revision, 4);
@@ -100,7 +101,7 @@ test('signed network candidates cannot advance the revision guard', async () => 
   const keys = generateKeyPairSync('ed25519');
   const signed = sealSnapshot(await snapshot(2, 2), 'retiring', keys.privateKey);
   const revisions: number[] = [];
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     project: String(signed.project), environment: String(signed.environment), endpoint: 'https://example.invalid',
     disableSse: true, transport: { fetch: async () => Response.json(signed) },
     snapshotRevisionGuard: { async checkAndAdvance(checkpoint) { revisions.push(checkpoint.revision); } },

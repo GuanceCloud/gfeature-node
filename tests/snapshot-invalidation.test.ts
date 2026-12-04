@@ -1,3 +1,4 @@
+import { makeProvider } from './metrics-fixture.js';
 import assert from 'node:assert/strict';
 import { promises as filesystem } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -30,7 +31,7 @@ async function endpoint(testContext: TestContext) {
     cacheDir,
     disableSse: true,
     refreshIntervalMs: 3_600_000,
-    telemetry: { disabled: true },
+    telemetry: {},
     logger,
     transport: {
       async fetch(url, init) {
@@ -56,7 +57,7 @@ async function endpoint(testContext: TestContext) {
 for (const [status, code] of [[401, 'UNAUTHENTICATED'], [403, 'FORBIDDEN']] as const) {
   test(`auth failure ${status} invalidates the running and restarted provider cache`, async (t) => {
     const fixture = await endpoint(t);
-    const live = new GFeatureProvider(fixture.config);
+    const live = makeProvider(fixture.config);
     await live.initialize({});
     try {
       assert.equal((await live.resolveNumberEvaluation('disabled', 99, {}, logger)).value, 0);
@@ -71,7 +72,7 @@ for (const [status, code] of [[401, 'UNAUTHENTICATED'], [403, 'FORBIDDEN']] as c
       assert.equal(await loadCache(scoped, scoped.trustedSigningKeys), undefined);
 
       fixture.reply(503, {});
-      const offline = new GFeatureProvider(fixture.config);
+      const offline = makeProvider(fixture.config);
       try { await assert.rejects(offline.initialize({}), /503/); }
       finally { await offline.onClose(); }
 
@@ -85,7 +86,7 @@ for (const [status, code] of [[401, 'UNAUTHENTICATED'], [403, 'FORBIDDEN']] as c
 
 test('published empty revision prevents old snapshots from restarting the provider', async (t) => {
   const fixture = await endpoint(t);
-  const live = new GFeatureProvider(fixture.config);
+  const live = makeProvider(fixture.config);
   await live.initialize({});
   try {
     fixture.reply(404, { errorCode: 'VIEW_EMPTY', metadata: { revision: 2 } });
@@ -96,7 +97,7 @@ test('published empty revision prevents old snapshots from restarting the provid
     assert.equal(await loadCache(scoped, scoped.trustedSigningKeys), undefined);
   } finally { await live.onClose(); }
 
-  const restarted = new GFeatureProvider(fixture.config);
+  const restarted = makeProvider(fixture.config);
   try {
     fixture.snapshot(2);
     await assert.rejects(restarted.initialize({}), /empty-view revision 2/);
@@ -136,7 +137,7 @@ test('in-flight snapshot cannot enter a cache generation invalidated by another 
   const scoped = resolveProviderConfig(fixture.config);
   const transport = fixture.config.transport!;
   const fetch = transport.fetch;
-  const provider = new GFeatureProvider(fixture.config);
+  const provider = makeProvider(fixture.config);
   await provider.initialize({});
   try {
     fixture.snapshot(2);
@@ -154,7 +155,7 @@ test('in-flight snapshot cannot enter a cache generation invalidated by another 
 test('evaluation sees shared cache invalidation before another refresh', async (t) => {
   const fixture = await endpoint(t);
   const scoped = resolveProviderConfig(fixture.config);
-  const provider = new GFeatureProvider(fixture.config);
+  const provider = makeProvider(fixture.config);
   await provider.initialize({});
   try {
     await persistInvalidation(scoped, await readCacheState(scoped), 0);
@@ -181,7 +182,7 @@ test('late SSE denial cannot clear a more recent authoritative response', async 
 for (const status of [403, 404]) {
   test(`unusable HTTP ${status} body is still an invalidation`, async (t) => {
     const fixture = await endpoint(t);
-    const provider = new GFeatureProvider(fixture.config);
+    const provider = makeProvider(fixture.config);
     await provider.initialize({});
     try {
       fixture.config.transport!.fetch = async () => new Response(
@@ -196,7 +197,7 @@ for (const status of [403, 404]) {
 
 test('failed empty marker write still prevents rollback in memory', async (t) => {
   const fixture = await endpoint(t);
-  const provider = new GFeatureProvider(fixture.config);
+  const provider = makeProvider(fixture.config);
   await provider.initialize({});
   try {
     fixture.reply(404, { errorCode: 'VIEW_EMPTY', metadata: { revision: 2 } });

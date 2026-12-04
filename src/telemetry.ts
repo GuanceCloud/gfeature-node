@@ -1,3 +1,5 @@
+import { logs as stableLogs } from 'gfeature-stable-logs-api';
+import { logs as legacyLogs, SeverityNumber } from '@opentelemetry/api-logs';
 import {
   context,
   metrics,
@@ -16,8 +18,22 @@ import { VERSION } from './version.js';
 
 const NAME = 'gfeature-node';
 
+function datawayMetricsConfigured(): boolean {
+  const env = process.env;
+  const protocol = env.OTEL_EXPORTER_OTLP_METRICS_PROTOCOL || env.OTEL_EXPORTER_OTLP_PROTOCOL;
+  if (env.OTEL_SDK_DISABLED?.toLowerCase() === 'true' || (protocol && protocol !== 'http/protobuf')) return false;
+  const endpoint = env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT || (env.OTEL_EXPORTER_OTLP_ENDPOINT ?? '').replace(/\/+$/, '') + '/v1/metrics';
+  const headers = env.OTEL_EXPORTER_OTLP_METRICS_HEADERS || env.OTEL_EXPORTER_OTLP_HEADERS || '';
+  const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
+  const exporters = (env.OTEL_METRICS_EXPORTER || 'otlp').split(',').map(name => name.trim());
+  return exporters.includes('otlp') && !exporters.includes('none') && !!url && ['http:', 'https:'].includes(url.protocol)
+    && url.pathname === '/otel/v1/metrics' && /(?:^|,)\s*x-token=[^,\s]+/i.test(headers)
+    && /(?:^|,)\s*to-headless=true\s*(?:,|$)/i.test(headers);
+}
+
 export class Telemetry {
   readonly enabled: boolean;
+  readonly metricsConfigured: boolean;
   readonly direct: DataKitMeter | undefined;
   private readonly base: Attributes;
   private readonly tracer;
@@ -44,6 +60,7 @@ export class Telemetry {
     const meterProvider = config.telemetry.meterProvider as MeterProvider | undefined;
     this.tracer = tracerProvider?.getTracer(NAME, VERSION) ?? trace.getTracer(NAME, VERSION);
     this.direct = this.enabled ? DataKitMeter.configured() : undefined;
+    this.metricsConfigured = this.enabled && !!(this.direct || meterProvider || datawayMetricsConfigured());
     const meter = this.direct ?? meterProvider?.getMeter(NAME, VERSION) ?? metrics.getMeter(NAME, VERSION);
     this.evaluations = meter.createCounter('gfeature.evaluations');
     this.evaluationDuration = meter.createHistogram('gfeature.evaluation.duration', { unit: 'ms' });
@@ -66,22 +83,30 @@ export class Telemetry {
       let result: Resolution<T> | undefined;
       try { result = await evaluate(); return result; }
       finally {
-        if (result) {
-          const outcome = result.errorCode ? 'error' : 'success';
-          const final = {
-            ...attributes,
-            'gfeature.outcome': outcome,
-            'gfeature.reason': result.reason,
-            'gfeature.error_code': result.errorCode ?? '',
-            'feature_flag.result.reason': result.reason,
-            'feature_flag.result.variant': result.variant ?? '',
-            'error.type': result.errorCode ?? '',
-          };
-          this.evaluations.add(1, final);
-          this.evaluationDuration.record(performance.now() - started, final);
-          span.setAttributes(final);
-          if (result.errorCode) span.setStatus({ code: SpanStatusCode.ERROR, ...(result.errorMessage ? { message: result.errorMessage } : {}) });
+        const errorCode = result ? result.errorCode : 'GENERAL';
+        const outcome = errorCode ? 'error' : 'success';
+        const final = {
+          ...attributes,
+          'gfeature.outcome': outcome,
+          'gfeature.reason': result?.reason ?? 'ERROR',
+          'gfeature.error_code': errorCode ?? '',
+          'feature_flag.result.reason': result?.reason ?? 'ERROR',
+          'feature_flag.result.variant': result?.variant ?? '',
+          'error.type': errorCode ?? '',
+        };
+        this.evaluations.add(1, final);
+        this.evaluationDuration.record(performance.now() - started, final);
+        const log = { body: 'gfeature.evaluate', severityNumber: SeverityNumber.INFO, attributes: final, context: trace.setSpan(context.active(), span) };
+        const stableLogger = stableLogs.getLogger(NAME, VERSION);
+        if (stableLogger.enabled(log)) {
+          stableLogger.emit(log);
+        } else {
+          // Older agents register through api-logs and may implement only emit().
+          const logger = legacyLogs.getLogger(NAME, VERSION);
+          if (logger.enabled?.(log) !== false) logger.emit(log);
         }
+        span.setAttributes(final);
+        if (errorCode) span.setStatus({ code: SpanStatusCode.ERROR, ...(result?.errorMessage ? { message: result?.errorMessage } : {}) });
         span.end();
       }
     });

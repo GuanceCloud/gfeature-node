@@ -23,8 +23,33 @@ test('ships interval deltas once, with the same histogram buckets as the other S
   }
   await meter.flush();
   assert.deepEqual(batches.map(b => b[0]!.fields['gfeature.evaluations']), fixture.windows);
-  assert.ok(batches.flat().every(p => p.measurement === 'gfeature' && p.tags.feature_flag_result_variant === 'blue' && p.tags.__temporality === 'delta'));
+  assert.ok(batches.flat().every(p => p.measurement === 'otel_service' && p.tags.feature_flag_result_variant === 'blue' && p.tags.__temporality === 'delta'));
   const summary = batches[0]![1]!.fields;
   for (const [k,v] of Object.entries(fixture.summary)) assert.equal(summary['gfeature.evaluation.duration_' + k], v);
   assert.deepEqual(Object.fromEntries(batches[0]!.slice(2).map(p => [p.tags.le, p.fields['gfeature.evaluation.duration_bucket']])), fixture.buckets);
+});
+
+test('a slow write coalesces pending deltas and flush waits for their delivery', async (t) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const batches: number[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+    batches.push(JSON.parse(String(init.body))[0].fields.reads);
+    if (batches.length === 1) await held;
+    return new Response(null, { status: 200 });
+  });
+
+  const meter = new DataKitMeter(new URL('http://localhost/v1/write/metric'));
+  const counter = meter.createCounter('reads');
+  counter.add(1, {});
+  const first = meter.flush();
+  const waiting = [];
+  for (let i = 0; i < 5; i++) {
+    counter.add(1, {});
+    waiting.push(meter.flush());
+  }
+  release();
+  await Promise.all([first, ...waiting]);
+  await meter.flush();
+  assert.deepEqual(batches, [1, 5]);
 });

@@ -28,6 +28,8 @@ export interface TelemetryConfig {
   disabled?: boolean;
   tracerProvider?: TracerProvider;
   meterProvider?: MeterProvider;
+  /** @deprecated Kept for source compatibility. The provider no longer reads export acknowledgements. */
+  exportedPipelines?: () => Iterable<string> | Promise<Iterable<string>>;
 }
 
 export interface GFeatureLogger {

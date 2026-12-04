@@ -1,3 +1,4 @@
+import { makeProvider, withMetrics } from './metrics-fixture.js';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -21,7 +22,7 @@ test('provider resolves every Node.js OpenFeature type', async () => {
   const flags = source.flags as JsonObject;
   flags.text = { key: 'text', type: 'string', enabled: true, offVariant: 'value', variants: { value: 'hello' } };
   flags.object = { key: 'object', type: 'object', enabled: true, offVariant: 'value', variants: { value: { answer: 42 } } };
-  const provider = new GFeatureProvider({ project: 'conformance', environment: 'test', initialSnapshot: source, telemetry: { disabled: true } });
+  const provider = makeProvider({ project: 'conformance', environment: 'test', initialSnapshot: source, telemetry: {} });
   assert.equal((await provider.resolveBooleanEvaluation('rollout', false, {}, logger)).errorCode, 'PROVIDER_NOT_READY');
   await provider.initialize({});
   assert.equal((await provider.resolveBooleanEvaluation('rollout', false, { targetingKey: 'user-3' }, logger)).value, true);
@@ -41,7 +42,7 @@ test('provider resolves every Node.js OpenFeature type', async () => {
 });
 
 test('provider works through the OpenFeature API', async () => {
-  const provider = new GFeatureProvider({ project: 'conformance', environment: 'test', initialSnapshot: await snapshot(), telemetry: { disabled: true } });
+  const provider = makeProvider({ project: 'conformance', environment: 'test', initialSnapshot: await snapshot(), telemetry: {} });
   await OpenFeature.setProviderAndWait('gfeature-node-test', provider);
   try {
     const client = OpenFeature.getClient('gfeature-node-test');
@@ -52,7 +53,7 @@ test('provider works through the OpenFeature API', async () => {
 });
 
 test('non-interoperable context numbers return INVALID_CONTEXT', async () => {
-  const provider = new GFeatureProvider({ project: 'conformance', environment: 'test', initialSnapshot: await snapshot(), telemetry: { disabled: true } });
+  const provider = makeProvider({ project: 'conformance', environment: 'test', initialSnapshot: await snapshot(), telemetry: {} });
   await provider.initialize({});
   try {
     for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
@@ -90,11 +91,11 @@ test('evaluation context rejects shared graphs before normalization expands them
 });
 
 test('shutdown before initialization is terminal', async () => {
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     project: 'conformance',
     environment: 'test',
     initialSnapshot: await snapshot(),
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   await provider.onClose();
   await assert.rejects(provider.initialize({}), /shut down/);
@@ -104,7 +105,7 @@ test('shutdown before initialization is terminal', async () => {
 test('concurrent initialization owns one worker and shutdown stops polling', async () => {
   const source = await snapshot();
   let requests = 0;
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     endpoint: 'https://flags.example.test',
     project: 'conformance',
     environment: 'test',
@@ -116,7 +117,7 @@ test('concurrent initialization owns one worker and shutdown stops polling', asy
     disableSse: true,
     refreshIntervalMs: 5,
     jitterRatio: 0,
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   await Promise.all([provider.initialize({}), provider.initialize({})]);
   assert.equal(requests, 1);
@@ -132,7 +133,7 @@ test('shutdown waits for an in-flight startup health check', async () => {
   let releaseHealth!: () => void;
   const healthStarted = new Promise<void>((resolve) => { startHealth = resolve; });
   const healthRelease = new Promise<void>((resolve) => { releaseHealth = resolve; });
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     endpoint: 'https://flags.example.test',
     project: 'remote',
     environment: 'test',
@@ -143,7 +144,7 @@ test('shutdown waits for an in-flight startup health check', async () => {
       await healthRelease;
       return new Response(null, { status: 204 });
     } },
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   const initialization = provider.initialize({});
   await healthStarted;
@@ -158,7 +159,7 @@ test('shutdown waits for an in-flight startup health check', async () => {
 });
 
 test('official server SDK is READY while diagnostics expose initial degradation', async () => {
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     endpoint: 'https://flags.example.test',
     project: 'conformance',
     environment: 'test',
@@ -166,7 +167,7 @@ test('official server SDK is READY while diagnostics expose initial degradation'
     transport: { fetch: async () => new Response('', { status: 503 }) },
     disableSse: true,
     retryInitialMs: 10_000,
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   try {
     await OpenFeature.setProviderAndWait('gfeature-node-stale', provider);
@@ -205,13 +206,13 @@ test('remote OFREP performs health check and resolves dynamic tokens', async () 
   let calls = 0;
   const address = server.address();
   assert(address && typeof address === 'object');
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     endpoint: `http://127.0.0.1:${address.port}`,
     project: 'remote',
     environment: 'test',
     mode: Mode.RemoteOfrep,
     tokenSource: () => `token-${++calls}`,
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   try {
     await provider.initialize({});
@@ -252,7 +253,7 @@ test('injected OpenTelemetry providers remain application owned', async () => {
     },
     shutdown() { shutdownCalls++; },
   } as unknown as MeterProvider;
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     project: 'conformance',
     environment: 'test',
     initialSnapshot: await snapshot(),
@@ -268,12 +269,12 @@ test('injected OpenTelemetry providers remain application owned', async () => {
 
 test('tracking forwards normalized application-owned events', async () => {
   const events: TrackingEvent[] = [];
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     project: 'conformance',
     environment: 'test',
     initialSnapshot: await snapshot(),
     trackingHandler: (event) => { events.push(event); },
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   await provider.initialize({});
   const createdAt = new Date('2026-07-01T02:03:04.005Z');
@@ -295,12 +296,12 @@ test('tracking forwards normalized application-owned events', async () => {
 });
 
 test('tracking contains synchronous handler failures', async () => {
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     project: 'conformance',
     environment: 'test',
     initialSnapshot: await snapshot(),
     trackingHandler: () => { throw new Error('tracking boom'); },
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   await provider.initialize({});
   assert.doesNotThrow(() => provider.track('checkout', {}, { value: 1 }));
@@ -339,7 +340,7 @@ test('DataWay fetches the configured project and environment after public config
       return Response.json(sealSnapshot(vectors.snapshot));
     } },
   });
-  const provider = new GFeatureProvider(resolved);
+  const provider = makeProvider(resolved);
   try {
     await provider.initialize({ targetingKey: 'user-3' });
     assert.deepEqual(paths, ['/v1/gfeature/snapshot']);
@@ -354,10 +355,10 @@ test('close drains accepted tracking events including an asynchronous handler', 
   let release!: () => void;
   const wait = new Promise<void>((resolve) => { release = resolve; });
   const completed: string[] = [];
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     project: 'conformance', environment: 'test', initialSnapshot,
     trackingHandler: async ({ name }) => { await wait; completed.push(name); },
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   await OpenFeature.setProviderAndWait(provider);
   let closed = false;
@@ -379,7 +380,7 @@ test('a remote result with the wrong type records a failed evaluation', async ()
     createHistogram: () => ({ record() {} }),
   }) } as unknown as MeterProvider;
   const result = { key: 'checkout', value: 'blue', variant: 'B', reason: 'SPLIT' };
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     project: 'demo', environment: 'web', endpoint: 'https://flags.example.test', mode: Mode.RemoteOfrep,
     disableRemoteHealthCheck: true, disableSse: true, telemetry: { meterProvider },
     transport: { async fetch() { return Response.json(result); } },
@@ -411,7 +412,7 @@ test('fallback strategies record one handler and one SDK metric per payment', as
   try {
     for (const strategy of [undefined, new FirstSuccessfulStrategy()]) {
       await OpenFeature.setProviderAndWait('checkout', new MultiProvider([
-        { provider: new GFeatureProvider(config) }, { provider: new GFeatureProvider(config) },
+        { provider: makeProvider(config) }, { provider: makeProvider(config) },
       ], strategy));
       const on = await client.getBooleanDetails('rollout', false, buyer);
       const off = await client.getBooleanDetails('rollout', true, other);
@@ -434,7 +435,7 @@ test('retiring a domain keeps the shared GFeature provider alive until its last 
   const member = (variant: string) => {
     const flags = { checkout: { key: 'checkout', type: 'string', enabled: false,
       offVariant: variant, variants: { [variant]: variant } } };
-    return new GFeatureProvider({ project: 'conformance', environment: 'test',
+    return makeProvider({ project: 'conformance', environment: 'test',
       initialSnapshot: { ...source, flags }, trackingHandler: () => { payments.push(variant); } });
   };
   const fallback = (primary: GFeatureProvider) => new MultiProvider(
@@ -466,7 +467,7 @@ test('retiring a domain keeps the shared GFeature provider alive until its last 
 
 test('direct and composite domains keep a third-party fallback open until its last replacement', async () => {
   const initialSnapshot = await snapshot();
-  const primary = () => new GFeatureProvider({ project: 'conformance', environment: 'test', initialSnapshot });
+  const primary = () => makeProvider({ project: 'conformance', environment: 'test', initialSnapshot });
   class Backup extends InMemoryProvider {
     closes = 0;
     async onClose() { this.closes++; this.putConfiguration({}); }
@@ -498,7 +499,7 @@ test('FirstSuccessfulStrategy registers with either healthy child and rejects wh
     const children = health.map((healthy, index) => {
       const base = { project: 'conformance', environment: 'test',
         trackingHandler: () => { payments.push(index); } };
-      return new GFeatureProvider(healthy ? { ...base, initialSnapshot: source } : { ...base,
+      return makeProvider(healthy ? { ...base, initialSnapshot: source } : { ...base,
         mode: Mode.RemoteOfrep, endpoint: 'https://flags.example.test',
         transport: { fetch: async () => new Response(null, { status: 503 }) } });
     });
@@ -536,13 +537,13 @@ test('composite bindings preserve a shared subclass lifecycle through asynchrono
   }
   const config = { project: 'conformance', environment: 'test', initialSnapshot: await snapshot() };
   for (const nested of [false, true]) {
-    const shared = new CustomProvider(config);
+    const shared = new CustomProvider(withMetrics(config));
     const child = nested ? new MultiProvider([{ provider: shared }], new FirstSuccessfulStrategy()) : shared;
     const root = () => new MultiProvider([{ provider: child }], new FirstSuccessfulStrategy());
     try {
       await Promise.all([OpenFeature.setProviderAndWait('left', root()), OpenFeature.setProviderAndWait('right', root())]);
       assert.equal(shared.starts, 2);
-      await OpenFeature.setProviderAndWait('left', new GFeatureProvider(config));
+      await OpenFeature.setProviderAndWait('left', makeProvider(config));
       assert.equal(shared.stops, 0);
       const client = OpenFeature.getClient('right');
       assert.equal(await client.getBooleanValue('rollout', false, { targetingKey: 'user-3' }), true);
@@ -572,7 +573,7 @@ for (const [name, primaryUp, backupUp] of [
         trackingHandler: () => { payments.push(variant); } };
       const flags = { checkout: { key: 'checkout', type: 'string', enabled: false,
         offVariant: variant, variants: { [variant]: variant } } };
-      const child = () => new GFeatureProvider(healthy ? { ...config, initialSnapshot: { ...source, flags } }
+      const child = () => makeProvider(healthy ? { ...config, initialSnapshot: { ...source, flags } }
         : { ...config, mode: Mode.RemoteOfrep, endpoint: 'https://flags.example.test',
           transport: { fetch: async () => new Response(null, { status: 503 }) } });
       return new MultiProvider([{ provider: child() }, { provider: child() }], new FirstSuccessfulStrategy());

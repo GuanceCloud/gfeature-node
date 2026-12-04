@@ -1,3 +1,4 @@
+import { makeProvider } from './metrics-fixture.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -25,10 +26,10 @@ test('v1 local snapshot and OFREP single evaluation share rollout vectors', asyn
   const vectors = JSON.parse(await readFile(new URL('testdata/evaluator-rollout/vectors.json', ROOT), 'utf8')) as { cases: {
     name: string; flagKey: string; context: JsonObject; expected: JsonObject;
   }[] };
-  const config = { project: String(source.project), environment: String(source.environment), telemetry: { disabled: true } };
-  const local = new GFeatureProvider({ ...config, initialSnapshot: source });
+  const config = { project: String(source.project), environment: String(source.environment), telemetry: {} };
+  const local = makeProvider({ ...config, initialSnapshot: source });
   const endpoint = process.env.GFEATURE_TEST_OFREP_ENDPOINT;
-  const remote = endpoint ? new GFeatureProvider({ ...config, endpoint, mode: Mode.RemoteOfrep }) : undefined;
+  const remote = endpoint ? makeProvider({ ...config, endpoint, mode: Mode.RemoteOfrep }) : undefined;
   const logger = { debug() {}, info() {}, warn() {}, error() {} };
 
   await local.initialize({});

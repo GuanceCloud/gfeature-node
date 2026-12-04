@@ -3,13 +3,14 @@ import type { Attributes } from '@opentelemetry/api';
 
 const bounds = [1, 5, 10, 25, 50, 100, 250, 500, 1000, 5000];
 type Tags = Record<string, string>;
-type Point = { measurement: 'gfeature'; fields: Record<string, number>; tags: Tags; time: number };
+type Point = { measurement: 'otel_service'; fields: Record<string, number>; tags: Tags; time: number };
 type Series = { name: string; tags: Tags; sum: number; min: number; max: number; count: number; buckets?: number[] };
 
 export class DataKitMeter {
   private series = new Map<string, Series>();
   private timer: NodeJS.Timeout | undefined;
-  private sending: Promise<void> = Promise.resolve();
+  private sending: Promise<void> | undefined;
+  private queued: Promise<void> | undefined;
   private readonly resource: Tags;
 
   static configured(): DataKitMeter | undefined {
@@ -55,7 +56,7 @@ export class DataKitMeter {
         series.buckets = Array<number>(bounds.length + 1).fill(0);
       }
       this.series.set(key, series);
-      this.timer ??= setTimeout(() => { void this.flush(); }, 10_000).unref();
+      this.timer ??= setTimeout(() => { void this.flush(); }, 1_000).unref();
     }
     series.sum += value;
     if (series.buckets) {
@@ -71,9 +72,19 @@ export class DataKitMeter {
   flush(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.queued) return this.queued;
+    if (!this.series.size) return this.sending ?? Promise.resolve();
+    if (this.sending) {
+      // Keep collecting in the bounded series map until the active write finishes.
+      this.queued = this.sending.then(() => {
+        this.queued = undefined;
+        return this.flush();
+      });
+      return this.queued;
+    }
     const batch = this.series;
     this.series = new Map();
-    if (batch.size) this.sending = this.sending.then(() => this.send(batch));
+    this.sending = this.send(batch).finally(() => { this.sending = undefined; });
     return this.sending;
   }
 
@@ -82,9 +93,9 @@ export class DataKitMeter {
     const points: Point[] = [];
     for (const { name, tags, sum, min, max, count, buckets } of batch.values()) {
       const fields = buckets ? { [name + '_sum']: sum, [name + '_count']: count, [name + '_min']: min, [name + '_max']: max } : { [name]: sum };
-      points.push({ measurement: 'gfeature', tags, fields, time });
+      points.push({ measurement: 'otel_service', tags, fields, time });
       buckets?.forEach((bucket, i) => points.push({
-        measurement: 'gfeature', tags: { ...tags, le: String(bounds[i] ?? '+Inf') },
+        measurement: 'otel_service', tags: { ...tags, le: String(bounds[i] ?? '+Inf') },
         fields: { [name + '_bucket']: bucket }, time,
       }));
     }

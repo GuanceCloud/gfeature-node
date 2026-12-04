@@ -3,7 +3,12 @@
 `@cloudcare/gfeature-node` is the Node.js OpenFeature Provider for the
 GFeature snapshot and OFREP contracts. It requires Node.js 20 or later.
 
-From the Node.js SDK directory containing `package.json`, build the package used in the examples. [Node.js SDK source](https://github.com/GuanceCloud/gfeature-node)
+Download the v0.5.0 source, then run the commands below from its root.
+
+```sh
+git clone --branch v0.5.0 --depth 1 https://github.com/GuanceCloud/gfeature-node.git
+cd gfeature-node
+```
 
 ```bash
 npm ci
@@ -15,11 +20,10 @@ npm pack --pack-destination "$pack_dir"
 In the same shell, change to your application directory and install the tarball:
 
 ```sh
-npm install "$pack_dir"/cloudcare-gfeature-node-*.tgz @openfeature/server-sdk
+npm install "$pack_dir"/cloudcare-gfeature-node-0.5.0.tgz @openfeature/server-sdk@1.22.0
 ```
 
-**For the default OTel metrics path and for tracing, configure OpenTelemetry.**
-Initialize Beacon or an OpenTelemetry SDK before creating the GFeature
+For OTel export, initialize Beacon or an OpenTelemetry SDK before creating the GFeature
 Provider. Enable Metrics export for evaluation counts and latency, and Trace
 export for evaluation spans.
 
@@ -27,179 +31,57 @@ export for evaluation spans.
 - [Register the Provider and read a flag](#read-your-first-flag)
 - [Verify in Guance](#verify-the-evaluation)
 
-## Send metrics to the gfeature measurement
+## Connect to DataWay
 
-For local snapshot or remote OFREP evaluation, select the DataKit exporter and
-set the URL of your DataKit HTTP metric writer before starting the application.
-
-```sh
-export GFEATURE_METRICS_EXPORTER=datakit
-export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
-# export OTEL_SERVICE_NAME=checkout-api  # Optional service label for filtering metrics.
-```
-
-`OTEL_SERVICE_NAME` is optional. When it is unset or empty, metrics still go to
-`gfeature` and the writer omits the `service` tag. Set it to your application's
-service name to filter by service.
-
-Set the [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
-
-From the Node.js SDK directory containing `package.json`, build the provider for the [Node.js example](examples/read-flag.mjs).
+Replace each placeholder, including the angle brackets, with your own value. In the application shell, set the DataWay base URL, the workspace Client Token and the key of the environment where the flag is published.
 
 ```sh
-npm ci
-npm run build
+export GFEATURE_ENDPOINT='<DATAWAY_URL>'
+export GFEATURE_CLIENT_TOKEN='<CLIENT_TOKEN>'
+export GFEATURE_ENVIRONMENT='<ENVIRONMENT_KEY>'
 ```
+
+For your first read, copy the key of a published **Boolean** flag from Feature Flags and use the stable identifier of the user or subject you want to evaluate.
 
 ```sh
-GFEATURE_MODE=local_snapshot node examples/read-flag.mjs
-GFEATURE_MODE=remote_ofrep node examples/read-flag.mjs
+export FLAG_KEY='<FLAG_KEY>'
+export TARGETING_KEY='<YOUR_TARGETING_KEY>'
 ```
 
-Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
+The read program uses these last two values for the call. In your application, pass the current subject's ID at evaluation time. If a targeting rule uses other attributes, add the corresponding values from your application to the evaluation context.
 
-In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
-time window. Filter on `gfeature_outcome=success`, then group by
-`feature_flag_result_variant`. Each point contains the increment for that
-interval. Duration fields use milliseconds and include cumulative buckets.
+For rules targeting an application version, pass the version as a string under the attribute key configured in Studio. [Application version targeting](docs/sdk-setup.md#target-users-by-application-version)
 
-The SDK flushes about ten seconds after the first sample in a window and at
-provider shutdown. Close the provider before exiting a short-lived process.
+Choose the setup that matches your service:
 
-Tracing uses the application's OpenTelemetry tracer. To return metric export to the
-application's meter, set `GFEATURE_METRICS_EXPORTER=otel`.
-
-## Local and remote evaluation
-
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
-`GFEATURE_*` connection settings. For a published flag, set the following in your application
-shell and substitute its Boolean flag key in the example.
-
-```sh
-export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
-export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
-export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
-# export GFEATURE_PROJECT=checkout  # Optional business name.
-```
-
-Choose a name such as `checkout` or
-`growth-experiment` if you want to label SDK telemetry. The SDK sends
-`project` only when configured. Kodo uses the Client Token to select the
-workspace, so both settings read the same flags for the same environment and context.
-
-For a direct-center connection, use the project in that center’s snapshot.
-The bundled mock uses `demo`.
-
-Save this as `read-flag.mjs` in the application where you installed the provider.
-
-```js
-import { OpenFeature } from '@openfeature/server-sdk';
-import { GFeatureProvider, loadConfigFromEnv } from '@cloudcare/gfeature-node';
-
-try {
-  await OpenFeature.setProviderAndWait(new GFeatureProvider(loadConfigFromEnv()));
-  const context = { targetingKey: 'user-42', plan: 'pro' };
-  const result = await OpenFeature.getClient().getBooleanDetails('demo.enabled', false, context);
-  console.log(`${result.value} / ${result.variant} / ${result.reason}`);
-} finally {
-  await OpenFeature.close();
-}
-```
-
-**Local snapshot.** The provider downloads the snapshot and evaluates the rule in your process.
-
-```sh
-GFEATURE_MODE=local_snapshot node read-flag.mjs
-```
-
-**Remote OFREP.** The provider sends the flag key and evaluation context to the endpoint for each read.
-
-```sh
-GFEATURE_MODE=remote_ofrep node read-flag.mjs
-```
-
-With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
+- **New OTel exporter or Beacon agent.** Copy the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance) before startup. The commands reuse the URL and token above.
+- **Existing metrics pipeline.** Keep a working DataWay OTLP configuration. If your application configures its own exporter or uses a Collector, pass its configured meter provider via `telemetry.meterProvider`.
+- **Local DataKit.** Follow the [direct metrics setup](docs/sdk-setup.md#datakit-direct-writes).
 
 ## Beacon and OpenTelemetry
 
-### 1. Install GFeature and OpenTelemetry
+### Install the OpenTelemetry SDK
 
-Use Node.js 20.6 or later. In the application where you installed the tarball
-above, add the OpenTelemetry Node SDK. It includes the OTLP/HTTP Protobuf
-exporters selected in the next step.
+In the application where you installed the tarball, choose one tested combination. The Node SDK includes the OTLP/HTTP Protobuf exporters.
 
-```bash
-npm install @opentelemetry/sdk-node
-```
+| Node runtime for the example | Install in the application |
+| --- | --- |
+| Node 20.6+ on the 20.x line | `npm install @opentelemetry/sdk-node@0.219.0 @opentelemetry/api@1.9.0` |
+| Node 22.15+ | `npm install @opentelemetry/sdk-node@0.302.0 @opentelemetry/api@1.10.0` |
 
 [Beacon startup](#use-beacon-to-initialize-opentelemetry) is another way to
 initialize OpenTelemetry for your application. If your app already
-initializes OpenTelemetry, reuse its global tracer and meter providers.
-For the checks below, GFeature writes its own metric deltas directly to DataKit.
-The application's OTLP exporters handle traces and other application metrics.
+initializes OpenTelemetry, reuse its providers as described in [Connect to DataWay](#connect-to-dataway).
+The log pipeline exports one structured record per evaluation.
 
-### 2. Configure DataKit and the service
+### Configure the service
 
-Keep the [mock center](docs/sdk-setup.md#start-the-local-mock) running. On a Linux
-host with DataKit reporting to your Guance workspace, enable its OpenTelemetry
-input. If `opentelemetry.conf` is absent under `conf.d`, copy the sample:
-
-```bash
-sudo cp /usr/local/datakit/conf.d/samples/opentelemetry.conf.sample \
-  /usr/local/datakit/conf.d/opentelemetry.conf
-```
-
-Configure both HTTP signal paths in that input, then restart DataKit with
-`sudo datakit service restart`. If you need DataKit first, find its install
-command under **Integrations → DataKit** in your workspace.
-[DataKit OpenTelemetry input](https://docs.guance.com/integrations/opentelemetry/)
-· [DataKit receiver configuration](https://docs.guance.com/beacon/configuration/)
-
-```toml
-[[inputs.opentelemetry]]
-  [inputs.opentelemetry.http]
-    http_status_ok = 200
-    trace_api = "/otel/v1/traces"
-    metric_api = "/otel/v1/metrics"
-```
-
-In the application shell, configure the flag source and both OTLP exporters.
-The example uses the mock as its flag source. For your application, use
-the published environment in [Guance DataWay](#guance-dataway).
-
-```bash
-export GFEATURE_ENDPOINT='<YOUR_LOCAL_MOCK_ORIGIN>'
-export GFEATURE_CLIENT_TOKEN=local-example
-export GFEATURE_PROJECT=demo
-export GFEATURE_ENVIRONMENT=development
-
-export OTEL_SERVICE_NAME=gfeature-node-demo  # Optional. The APM example below filters by this name.
-export GFEATURE_METRICS_EXPORTER=datakit
-export GFEATURE_DATAKIT_METRICS_ENDPOINT=http://127.0.0.1:9529/v1/write/metric
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9529/otel
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_TRACES_EXPORTER=otlp
-export OTEL_METRICS_EXPORTER=otlp
-export OTEL_LOGS_EXPORTER=none
-export OTEL_METRIC_EXPORT_INTERVAL=5000
-```
-
-`GFEATURE_ENDPOINT` is the flag configuration service.
-`OTEL_EXPORTER_OTLP_ENDPOINT` is the DataKit receiver URL. With
-`http/protobuf`, the exporters append `/v1/traces` and
-`/v1/metrics` to the `/otel` base path. For remote DataKit, use its address as
-seen by the Node.js process and keep that base path. Check reachability from
-the app host or container:
-
-```bash
-curl -fsS http://127.0.0.1:9529/v1/ping
-```
+For an agent sending to DataWay, apply the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance) before startup. Optionally set `OTEL_SERVICE_NAME` to identify the application.
 
 ### Read your first flag
 
-Save this as `demo.mjs` in your application directory. The same entry point starts OpenTelemetry,
-registers GFeature, evaluates a flag, and flushes both exporters before exit.
-The SDK reads the DataKit endpoint and both exporter settings above.
+Save this as `read-flag.mjs` in your application directory. The same entry point starts OpenTelemetry,
+registers GFeature, evaluates a flag, and flushes the exporters before exit.
 
 ```js
 import { OpenFeature } from '@openfeature/server-sdk';
@@ -210,13 +92,15 @@ const sdk = new NodeSDK();
 sdk.start();
 
 try {
+  const { FLAG_KEY: flagKey, TARGETING_KEY: targetingKey } = process.env;
+  if (!flagKey?.trim()) throw new Error('Set FLAG_KEY to your published Boolean flag key');
+  if (!targetingKey?.trim()) throw new Error('Set TARGETING_KEY to the current subject ID');
   await OpenFeature.setProviderAndWait(new GFeatureProvider(loadConfigFromEnv()));
-  const { value, variant, reason } = await OpenFeature.getClient().getBooleanDetails(
-    'demo.enabled',
-    false,
-    { targetingKey: 'user-42', plan: 'pro' },
+  const result = await OpenFeature.getClient().getBooleanDetails(
+    flagKey, false, { targetingKey },
   );
-  console.log(`${value} / ${variant} / ${reason}`);
+  if (result.errorCode) throw new Error(result.errorMessage ?? result.errorCode);
+  console.log(`${result.value} / ${result.variant} / ${result.reason}`);
 } finally {
   try {
     await OpenFeature.close();
@@ -226,7 +110,7 @@ try {
 }
 ```
 
-Run `node demo.mjs` from that directory. For an existing service, initialize
+Run `node read-flag.mjs` from that directory. For an existing service, initialize
 OpenTelemetry at process startup, register the GFeature Provider once, and
 call the OpenFeature client in your request handler. Await `sdk.shutdown()`
 in the service's graceful shutdown hook. See
@@ -234,26 +118,20 @@ in the service's graceful shutdown hook. See
 
 ### Verify the evaluation
 
-1. Run one of the demos above. It prints `true / on / TARGETING_MATCH`.
-2. In Guance **APM → Traces**, filter for service `gfeature-node-demo` and
-   find the `gfeature.evaluate` span for `demo.enabled`.
-3. In Guance **Metrics**, select the `gfeature` measurement and filter by
-   `gfeature_outcome=success`. Sum `gfeature.evaluations`
-   over the run and group by `feature_flag_result_variant`. One successful read
-   of the demo flag adds one to `on`. For latency, inspect
-   the number of timed reads in `gfeature.evaluation.duration_count` and their
-   total milliseconds in `gfeature.evaluation.duration_sum`.
+1. Check that the read completed without an evaluation error. Compare the returned value, variant and reason with the published rules for your subject. A successful Boolean result can be `false`.
+2. In Metrics, select `otel_service` and inspect `gfeature.evaluations` and `gfeature.evaluation.duration_count`. For delta data, sum points by outcome across the selected interval. Use per-series increases for cumulative data.
+3. In Logs, find `gfeature.evaluate` for the same service and flag. Match its trace and span IDs to the evaluation span in APM. Select an always-on sampler for this verification.
 
-If traces arrive but counts are missing, confirm the running service has
-`GFEATURE_METRICS_EXPORTER=datakit` and that its DataKit HTTP writer accepts
-`POST /v1/write/metric`. Close the GFeature provider before the process exits.
 
 ### Use Beacon to initialize OpenTelemetry
 
 Beacon configures the SDK and exporters from the same `OTEL_*` variables
-above, including `OTEL_METRICS_EXPORTER=otlp`. Use Beacon's preload with an
+above, including `OTEL_METRICS_EXPORTER=otlp`. Install a single compatible `@opentelemetry/api` for both Beacon and gFeature.
+For Beacon 4.1.x use `npm install @opentelemetry/api@1.9.1` and check
+`npm ls @opentelemetry/api`. A second API with a newer minor version can
+resolve to an empty global meter. Use Beacon's preload with an
 entry point that leaves OpenTelemetry initialization to Beacon. Save this as
-`beacon-demo.mjs` in your application directory.
+`read-flag-beacon.mjs` in your application directory.
 
 ```js
 import { OpenFeature } from '@openfeature/server-sdk';
@@ -261,13 +139,15 @@ import { GFeatureProvider, loadConfigFromEnv } from '@cloudcare/gfeature-node';
 
 // The Beacon preload starts OpenTelemetry before this file runs.
 try {
+  const { FLAG_KEY: flagKey, TARGETING_KEY: targetingKey } = process.env;
+  if (!flagKey?.trim()) throw new Error('Set FLAG_KEY to your published Boolean flag key');
+  if (!targetingKey?.trim()) throw new Error('Set TARGETING_KEY to the current subject ID');
   await OpenFeature.setProviderAndWait(new GFeatureProvider(loadConfigFromEnv()));
-  const { value, variant, reason } = await OpenFeature.getClient().getBooleanDetails(
-    'demo.enabled',
-    false,
-    { targetingKey: 'user-42', plan: 'pro' },
+  const result = await OpenFeature.getClient().getBooleanDetails(
+    flagKey, false, { targetingKey },
   );
-  console.log(`${value} / ${variant} / ${reason}`);
+  if (result.errorCode) throw new Error(result.errorMessage ?? result.errorCode);
+  console.log(`${result.value} / ${result.variant} / ${result.reason}`);
 } finally {
   await OpenFeature.close();
 }
@@ -276,8 +156,8 @@ try {
 Run both commands from that directory.
 
 ```bash
-npm install @beacon-observability/nodejs
-node --require @beacon-observability/nodejs/register beacon-demo.mjs
+npm install @beacon-observability/nodejs@4.1.0 @opentelemetry/api@1.9.1
+node --require @beacon-observability/nodejs/register read-flag-beacon.mjs
 ```
 
 For an existing service, use the same preload with your service entry point
@@ -291,9 +171,9 @@ The instrumentation scope is `gfeature-node`. GFeature attaches
 `feature_flag.provider.name` to its metrics and spans. Your application
 sets the resource attribute `service.name`, for example via `OTEL_SERVICE_NAME`.
 
-| Signal | OTLP metrics and type | OTLP span or span event | Additional metric attributes |
+| Signal | OTLP metrics and type | Span, span event or log | Additional metric attributes |
 | --- | --- | --- | --- |
-| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span | All flag evaluation attributes listed below |
+| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span and correlated log | All flag evaluation attributes listed below |
 | Snapshot refresh | `gfeature.snapshot.refreshes` counter, `gfeature.snapshot.refresh.duration` histogram (ms) | `gfeature.snapshot.refresh` span | `gfeature.outcome` |
 | Center health check | `gfeature.center.health_checks` counter, `gfeature.center.health_check.duration` histogram (ms) | `gfeature.center.health_check` span | `gfeature.outcome` |
 | SSE connection | `gfeature.sse.connections` counter | `gfeature.sse.connect` span | `gfeature.outcome` |
@@ -318,11 +198,11 @@ value to your business analytics through the tracking handler.
 **Flag evaluation attributes** are present on both evaluation metrics and
 the `gfeature.evaluate` span when a resolution is recorded.
 
-| OTLP attributes | Example value |
+| OTLP attributes | Meaning |
 | --- | --- |
-| `feature_flag.key`, `gfeature.flag_key` | `demo.enabled` |
-| `feature_flag.result.variant` | `on`, or an empty string if no variant was returned |
-| `feature_flag.result.reason`, `gfeature.reason` | `TARGETING_MATCH` |
+| `feature_flag.key`, `gfeature.flag_key` | The requested `<FLAG_KEY>` |
+| `feature_flag.result.variant` | The returned variant key, or an empty string when unavailable |
+| `feature_flag.result.reason`, `gfeature.reason` | The reason reported for this evaluation |
 | `gfeature.outcome` | `success` or `error` |
 | `gfeature.error_code`, `error.type` | `FLAG_NOT_FOUND` on an applicable error, or an empty string on success |
 
@@ -332,10 +212,24 @@ the span error status and record an exception.
 The three span events attach to the active span when available and carry the
 same attributes as their corresponding counters.
 
-The direct writer stores `gfeature.evaluations` in the `gfeature` measurement.
+The OTLP receiver stores `gfeature.evaluations` with its metric temporality.
 Group by `feature_flag_key` and `feature_flag_result_variant` for evaluation counts.
 Dotted attribute names become underscore-separated tags. Instrument names retain
 their dots, as in `gfeature.evaluation.duration_count`.
+
+## Local and remote evaluation
+
+Use the [connection settings](#connect-to-dataway) and the same Flag Key and targeting key for both modes.
+
+Install the matching OTel dependencies in your application using the [installation table](#install-the-opentelemetry-sdk), then run the packaged examples from your application directory.
+
+```sh
+examples=./node_modules/@cloudcare/gfeature-node/examples
+GFEATURE_MODE=local_snapshot node --import "$examples/metrics.mjs" "$examples/read-flag.mjs"
+GFEATURE_MODE=remote_ofrep node --import "$examples/metrics.mjs" "$examples/read-flag.mjs"
+```
+
+A successful read prints the value, variant and reason for this subject. Both `true` and `false` are valid Boolean results.
 
 ## Evaluation modes and advanced configuration
 

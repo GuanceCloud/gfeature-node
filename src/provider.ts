@@ -173,7 +173,6 @@ export class GFeatureProvider implements Provider {
 
   async initialize(_context?: EvaluationContext): Promise<void> {
     if (this.runtime.isClosed()) throw new Error('provider is shut down');
-    if (this.runtime.readyForEvaluation()) return;
     if (this.initializing) return this.initializing;
     const operation = this.initializeOnce();
     this.initializing = operation;
@@ -183,6 +182,9 @@ export class GFeatureProvider implements Provider {
 
   private async initializeOnce(): Promise<void> {
     try {
+      if (!this.telemetry.metricsConfigured) throw new Error(METRICS_UNAVAILABLE);
+      if (this.runtime.isClosed()) throw new Error('provider is shut down');
+      if (this.runtime.readyForEvaluation()) return;
       if (this.config.mode === Mode.RemoteOfrep && !this.config.disableRemoteHealthCheck) await this.checkHealth();
       await this.runtime.initialize();
       this.runtime.clearError('init');
@@ -289,6 +291,8 @@ export class GFeatureProvider implements Provider {
     }));
   }
 }
+
+const METRICS_UNAVAILABLE = 'configure OpenTelemetry Metrics by passing telemetry.meterProvider, configure the DataWay OTLP endpoint and headers, or select the DataKit metrics writer';
 
 function details<T extends JsonValue>(result: Resolution<T>): ResolutionDetails<T> {
   return {

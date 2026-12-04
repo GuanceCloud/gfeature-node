@@ -1,3 +1,4 @@
+import { makeProvider } from './metrics-fixture.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,11 +18,11 @@ test('Backend checksum is required for network and disk cache delivery', async (
   const config: GFeatureConfig = {
     endpoint: 'https://flags.example.test', project: 'ws1', environment: 'prod', cacheDir,
     disableSse: true, refreshIntervalMs: 3_600_000, retryInitialMs: 3_600_000, retryMaxMs: 3_600_000,
-    maxStaleMs: 3650 * 24 * 60 * 60 * 1_000, telemetry: { disabled: true }, logger,
+    maxStaleMs: 3650 * 24 * 60 * 60 * 1_000, telemetry: {}, logger,
     transport: { fetch: async () => new Response(reply, { status }) },
   };
 
-  const live = new GFeatureProvider(config);
+  const live = makeProvider(config);
   try {
     await live.initialize({});
     assert.equal((await live.resolveStringEvaluation('layout', 'fallback', {}, logger)).value, '紧凑');
@@ -43,12 +44,12 @@ test('Backend checksum is required for network and disk cache delivery', async (
       assert.equal(live.diagnostics().revision, 5);
 
       const emptyCache = await mkdtemp(join(cacheDir, `invalid-${index}-`));
-      const network = new GFeatureProvider({ ...config, cacheDir: emptyCache });
+      const network = makeProvider({ ...config, cacheDir: emptyCache });
       try { await assert.rejects(network.initialize({})); }
       finally { await network.onClose(); }
 
       await writeFile(join(emptyCache, 'ws1-prod.json'), reply);
-      const cached = new GFeatureProvider({ project: 'ws1', environment: 'prod', cacheDir: emptyCache, logger });
+      const cached = makeProvider({ project: 'ws1', environment: 'prod', cacheDir: emptyCache, logger });
       try { await assert.rejects(cached.initialize({})); }
       finally { await cached.onClose(); }
     }
@@ -57,7 +58,7 @@ test('Backend checksum is required for network and disk cache delivery', async (
   }
 
   status = 503;
-  const cached = new GFeatureProvider(config);
+  const cached = makeProvider(config);
   try {
     await cached.initialize({});
     assert.equal(cached.diagnostics().snapshotSource, SnapshotSource.Cache);
@@ -69,7 +70,7 @@ test('Backend checksum is required for network and disk cache delivery', async (
 
   reply = payload;
   status = 200;
-  assert.throws(() => new GFeatureProvider({ ...config, requireSignedSnapshots: true }), /signing is disabled/);
+  assert.throws(() => makeProvider({ ...config, requireSignedSnapshots: true }), /signing is disabled/);
 });
 
 for (const project of ['', 'checkout']) {
@@ -87,32 +88,32 @@ for (const project of ['', 'checkout']) {
         return new Response(raw, { status });
       } },
     };
-    const provider = new GFeatureProvider(config);
+    const provider = makeProvider(config);
     await provider.initialize({});
     assert.equal(requested?.searchParams.get('project'), project || null);
     assert.equal(requested?.searchParams.get('environment'), 'prod');
     assert.equal((await provider.resolveStringEvaluation('layout', '?', {}, logger)).value, '紧凑');
     await provider.onClose();
     for (const override of [{ clientToken: '', project: 'other' }, { environment: 'wrong' }]) {
-      const other = new GFeatureProvider({ ...config, ...override });
+      const other = makeProvider({ ...config, ...override });
       try { await assert.rejects(other.initialize({}), /scope/); }
       finally { await other.onClose(); }
     }
     status = 503;
-    const restored = new GFeatureProvider(config);
+    const restored = makeProvider(config);
     t.after(() => restored.onClose());
     await restored.initialize({});
     assert.equal(restored.diagnostics().snapshotSource, SnapshotSource.Cache);
     assert.equal(restored.diagnostics().revision, 5);
     for (const override of [{ endpoint: 'https://elsewhere.invalid' }, { clientToken: 'other' }]) {
-      const other = new GFeatureProvider({ ...config, ...override });
+      const other = makeProvider({ ...config, ...override });
       try { await assert.rejects(other.initialize({}), /503/); }
       finally { await other.onClose(); }
     }
     status = 403;
     await assert.rejects(restored.refresh(), /403/);
     status = 503;
-    const denied = new GFeatureProvider(config);
+    const denied = makeProvider(config);
     try { await assert.rejects(denied.initialize({}), /503/); }
     finally { await denied.onClose(); }
   });
@@ -135,7 +136,7 @@ test('DataWay OFREP sends project only when provided and evaluates ordinary resp
         return Response.json(flag);
       } },
     };
-    const provider = new GFeatureProvider(config);
+    const provider = makeProvider(config);
     try {
       const ctx = { targetingKey: 'pro' };
       await provider.initialize(ctx);

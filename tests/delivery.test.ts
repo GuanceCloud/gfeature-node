@@ -1,3 +1,4 @@
+import { makeProvider } from './metrics-fixture.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -206,7 +207,7 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
   const address = server.address();
   assert(address && typeof address === 'object');
   const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-node-'));
-  const provider = new GFeatureProvider({
+  const provider = makeProvider({
     endpoint: `http://127.0.0.1:${address.port}`,
     project: 'conformance',
     environment: 'test',
@@ -217,7 +218,7 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
     retryMaxMs: 100,
     jitterRatio: 0,
     logger,
-    telemetry: { disabled: true },
+    telemetry: {},
   });
   const changed: EventDetails[] = [];
   const stale: EventDetails[] = [];
@@ -242,12 +243,12 @@ test('SSE refreshes snapshots and cache preserves stale fallback', async () => {
 
   const config = {
     endpoint: `http://127.0.0.1:${address.port}`, disableSse: true,
-    project: 'conformance', environment: 'test', cacheDir, telemetry: { disabled: true },
+    project: 'conformance', environment: 'test', cacheDir, telemetry: {},
     transport: { async fetch() { throw new Error('offline'); } },
   };
-  const cached = new GFeatureProvider(config);
-  const other = new GFeatureProvider({ ...config, endpoint: 'https://other.example.test' });
-  const otherKey = new GFeatureProvider({ ...config, apiKey: 'different' });
+  const cached = makeProvider(config);
+  const other = makeProvider({ ...config, endpoint: 'https://other.example.test' });
+  const otherKey = makeProvider({ ...config, apiKey: 'different' });
   try {
     await cached.initialize({});
     assert.equal(cached.diagnostics().state, ProviderState.Stale);
@@ -269,7 +270,7 @@ test('future cache timestamps fail closed instead of extending stale use', async
   await writeFile(cachePath, JSON.stringify(sealSnapshot(base.snapshot as JsonObject)));
   const future = new Date(Date.now() + 60_000);
   await utimes(cachePath, future, future);
-  const provider = new GFeatureProvider({ project: 'conformance', environment: 'test', cacheDir, telemetry: { disabled: true } });
+  const provider = makeProvider({ project: 'conformance', environment: 'test', cacheDir, telemetry: {} });
   try {
     await provider.initialize({});
     const result = await provider.resolveNumberEvaluation('disabled', 99, {}, { debug() {}, info() {}, warn() {}, error() {} });
@@ -287,8 +288,8 @@ test('snapshot generated time prevents a fresh cache mtime from extending stale 
   cached.generatedAt = new Date(Date.now() - 60_000).toISOString();
   const cacheDir = await mkdtemp(join(tmpdir(), 'gfeature-node-generated-'));
   await writeFile(join(cacheDir, 'conformance-test.json'), JSON.stringify(sealSnapshot(cached)));
-  const provider = new GFeatureProvider({
-    project: 'conformance', environment: 'test', cacheDir, maxStaleMs: 1_000, telemetry: { disabled: true },
+  const provider = makeProvider({
+    project: 'conformance', environment: 'test', cacheDir, maxStaleMs: 1_000, telemetry: {},
   });
   try {
     await provider.initialize({});
@@ -302,7 +303,7 @@ test('snapshot generated time prevents a fresh cache mtime from extending stale 
 });
 
 test('runtime trust changes are unsupported even with an empty bundle', async () => {
-  const provider = new GFeatureProvider({ project: 'demo', environment: 'test', endpoint: 'https://example.invalid' });
+  const provider = makeProvider({ project: 'demo', environment: 'test', endpoint: 'https://example.invalid' });
   try { assert.throws(() => provider.updateTrustedSigningKeys({}), /signing is disabled/); }
   finally { await provider.onClose(); }
 });
