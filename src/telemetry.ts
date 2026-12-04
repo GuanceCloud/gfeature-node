@@ -14,6 +14,7 @@ import type { EvaluationDetails, FlagValue, Hook, HookContext } from '@openfeatu
 import type { ResolvedConfig } from './config.js';
 import type { Resolution } from './types.js';
 import { DataKitMeter } from './datakit-metrics.js';
+import { metadataAttributes, metricMetadataKeys } from './evaluation-metadata.js';
 import { VERSION } from './version.js';
 
 const NAME = 'gfeature-node';
@@ -36,6 +37,7 @@ export class Telemetry {
   readonly metricsConfigured: boolean;
   readonly direct: DataKitMeter | undefined;
   private readonly base: Attributes;
+  private readonly metricKeys: ReadonlySet<string>;
   private readonly tracer;
   private readonly evaluations;
   private readonly evaluationDuration;
@@ -50,6 +52,7 @@ export class Telemetry {
 
   constructor(config: ResolvedConfig) {
     this.enabled = !config.telemetry.disabled;
+    this.metricKeys = metricMetadataKeys(config.telemetry.metricMetadataKeys);
     this.base = {
       'gfeature.project': config.project,
       'gfeature.environment': config.environment,
@@ -94,9 +97,11 @@ export class Telemetry {
           'feature_flag.result.variant': result?.variant ?? '',
           'error.type': errorCode ?? '',
         };
-        this.evaluations.add(1, final);
-        this.evaluationDuration.record(performance.now() - started, final);
-        const log = { body: 'gfeature.evaluate', severityNumber: SeverityNumber.INFO, attributes: final, context: trace.setSpan(context.active(), span) };
+        const metricAttrs = { ...final, ...metadataAttributes(result?.metadata, this.metricKeys) };
+        const eventAttrs = { ...final, ...metadataAttributes(result?.metadata) };
+        this.evaluations.add(1, metricAttrs);
+        this.evaluationDuration.record(performance.now() - started, metricAttrs);
+        const log = { body: 'gfeature.evaluate', severityNumber: SeverityNumber.INFO, attributes: eventAttrs, context: trace.setSpan(context.active(), span) };
         const stableLogger = stableLogs.getLogger(NAME, VERSION);
         if (stableLogger.enabled(log)) {
           stableLogger.emit(log);
@@ -105,7 +110,7 @@ export class Telemetry {
           const logger = legacyLogs.getLogger(NAME, VERSION);
           if (logger.enabled?.(log) !== false) logger.emit(log);
         }
-        span.setAttributes(final);
+        span.setAttributes(eventAttrs);
         if (errorCode) span.setStatus({ code: SpanStatusCode.ERROR, ...(result?.errorMessage ? { message: result?.errorMessage } : {}) });
         span.end();
       }

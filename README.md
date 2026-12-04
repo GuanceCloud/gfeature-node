@@ -3,10 +3,10 @@
 `@cloudcare/gfeature-node` is the Node.js OpenFeature Provider for the
 GFeature snapshot and OFREP contracts. It requires Node.js 20 or later.
 
-Download the v0.5.0 source, then run the commands below from its root.
+Download the v0.6.0 source, then run the commands below from its root.
 
 ```sh
-git clone --branch v0.5.0 --depth 1 https://github.com/GuanceCloud/gfeature-node.git
+git clone --branch v0.6.0 --depth 1 https://github.com/GuanceCloud/gfeature-node.git
 cd gfeature-node
 ```
 
@@ -20,7 +20,7 @@ npm pack --pack-destination "$pack_dir"
 In the same shell, change to your application directory and install the tarball:
 
 ```sh
-npm install "$pack_dir"/cloudcare-gfeature-node-0.5.0.tgz @openfeature/server-sdk@1.22.0
+npm install "$pack_dir"/cloudcare-gfeature-node-0.6.0.tgz @openfeature/server-sdk@1.22.0
 ```
 
 For OTel export, initialize Beacon or an OpenTelemetry SDK before creating the GFeature
@@ -194,6 +194,8 @@ For A/B reporting, repeated evaluations by the same user each increment
 `gfeature.tracking.events` by one with its tracking name and outcome. To count
 payments by group or sum revenue, pass the evaluated variant and payment
 value to your business analytics through the tracking handler.
+
+SDK 0.6.0 adds result metadata to evaluation logs and spans. Metrics can be grouped by flag version and snapshot revision. [Metadata fields and additional metric dimensions](docs/sdk-setup.md#evaluation-metadata)
 
 **Flag evaluation attributes** are present on both evaluation metrics and
 the `gfeature.evaluate` span when a resolution is recorded.
