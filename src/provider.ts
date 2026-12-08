@@ -276,19 +276,26 @@ export class GFeatureProvider implements Provider {
   updateTrustedSigningKeys(keys: Record<string, TrustedKey>): void { this.runtime.updateTrustedSigningKeys(keys); }
 
   private async resolveTyped<T extends JsonValue>(flagKey: string, defaultValue: T, context: EvaluationContext, type: string): Promise<ResolutionDetails<T>> {
-    return details(await this.telemetry.evaluation(flagKey, async () => {
+    return details(await this.telemetry.evaluation(flagKey, defaultValue, async () => {
       let normalized: JsonObject;
       try { normalized = contextObject(context); }
-      catch (error) { return errorResolution(defaultValue, 'INVALID_CONTEXT', message(error)); }
+      catch (error) {
+        const failure = errorResolution(defaultValue, 'INVALID_CONTEXT', message(error));
+        if (this.config.mode !== Mode.RemoteOfrep) await this.runtime.evaluate(flagKey, defaultValue, {}, failure);
+        return failure;
+      }
       if (!this.runtime.readyForEvaluation()) return errorResolution(defaultValue, 'PROVIDER_NOT_READY', 'provider is not initialized');
       const result = this.config.mode === Mode.RemoteOfrep
         ? await this.ofrep.evaluate(flagKey, defaultValue, normalized)
         : await this.runtime.evaluate(flagKey, defaultValue, normalized);
       if (!result.errorCode && !matchesRuntimeType(result.value, type)) {
-        return errorResolution(defaultValue, 'TYPE_MISMATCH', `resolved value is not ${type}`);
+        const failure = errorResolution(defaultValue, 'TYPE_MISMATCH', `resolved value is not ${type}`);
+        const version = result.metadata['gfeature.flag_version'];
+        if (typeof version === 'string') failure.metadata['gfeature.flag_version'] = version;
+        return failure;
       }
       return result;
-    }));
+    }, context));
   }
 }
 

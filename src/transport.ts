@@ -94,6 +94,7 @@ export class Transport {
 
   private async headers(extra: Record<string, string>, signal: AbortSignal): Promise<Record<string, string>> {
     const headers: Record<string, string> = { accept: 'application/json', 'user-agent': `gfeature-node/${VERSION}`, ...extra };
+    if (this.config.clientToken) headers['x-gfeature-sdk'] = 'node';
     const token = this.config.tokenSource ? await abortable(this.config.tokenSource, signal) : (this.config.clientToken ?? this.config.apiKey);
     if (token) {
       if (/[\r\n]/.test(token)) throw new Error('authorization token contains a newline');

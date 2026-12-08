@@ -186,7 +186,7 @@ test('remote OFREP performs health check and resolves dynamic tokens', async () 
     if (request.method === 'POST' && request.url?.startsWith('/ofrep/v1/evaluate/flags/')) {
       response.setHeader('content-type', 'application/json');
       if (request.url.endsWith('/missing-value')) {
-        response.end(JSON.stringify({ key: 'missing-value', reason: 'SPLIT', variant: 'B' }));
+        response.end(JSON.stringify({ key: 'missing-value', reason: 'SPLIT', variant: 'B', metadata: { 'gfeature.flag_version': 'R5' } }));
         return;
       }
       if (request.url.endsWith('/code-default')) {
@@ -227,6 +227,7 @@ test('remote OFREP performs health check and resolves dynamic tokens', async () 
     assert.equal(malformed.value, false);
     assert.equal(malformed.errorCode, 'PARSE_ERROR');
     const missing = await provider.resolveBooleanEvaluation('missing-value', false, { targetingKey: 'user-1' }, logger);
+    assert.equal(missing.flagMetadata?.['gfeature.flag_version'], 'R5');
     assert.deepEqual([missing.value, missing.variant, missing.errorCode], [false, undefined, 'PARSE_ERROR']);
     assert.deepEqual(tokens, ['token-1', 'token-2', 'token-3', 'token-4', 'token-5']);
   } finally {
@@ -336,6 +337,7 @@ test('DataWay fetches the configured project and environment after public config
       assert.equal(url.searchParams.get('to_headless'), 'true');
       assert.equal(url.searchParams.has('token'), false);
       assert.equal(new Headers(init.headers).get('X-Token'), 'example');
+      assert.equal(new Headers(init.headers).get('X-GFeature-SDK'), 'node');
       assert.equal(new Headers(init.headers).has('Authorization'), false);
       return Response.json(sealSnapshot(vectors.snapshot));
     } },
@@ -371,6 +373,38 @@ test('close drains accepted tracking events including an asynchronous handler', 
   assert.deepEqual(completed, ['order_paid']);
 });
 
+test('concurrent status failures count once per OpenFeature read before and inside the provider', async () => {
+  const counts: Record<string, unknown>[] = [];
+  const meterProvider = { getMeter: () => ({
+    createCounter: (name: string) => ({ add(_n: number, attrs: Record<string, unknown>) {
+      if (name === 'gfeature.evaluations') counts.push(attrs);
+    } }),
+    createHistogram: () => ({ record() {} }),
+  }) } as unknown as MeterProvider;
+  let ready!: () => void;
+  const gate = new Promise<void>(resolve => { ready = resolve; });
+  const provider = makeProvider({ project: 'conformance', environment: 'test', initialSnapshot: await snapshot(), telemetry: { meterProvider } });
+  const initialize = provider.initialize.bind(provider);
+  provider.initialize = async context => { await gate; return initialize(context); };
+  const binding = OpenFeature.setProviderAndWait('fallback-counts', provider);
+  try {
+    const client = OpenFeature.getClient('fallback-counts');
+    const values = async () => Promise.all([false, true].map(v => client.getBooleanValue('rollout', v)));
+    assert.deepEqual(await values(), [false, true]);
+    ready();
+    await binding;
+    // Closing the resolver directly leaves the OpenFeature binding ready.
+    await provider.onClose();
+    assert.deepEqual(await values(), [false, true]);
+    assert.deepEqual(counts.map(m => m['gfeature.fallback_boolean']).sort(), [false, false, true, true]);
+    assert.ok(counts.every(m => m['gfeature.error_code'] === 'PROVIDER_NOT_READY'));
+  } finally {
+    ready();
+    await binding;
+    await OpenFeature.close();
+  }
+});
+
 test('a remote result with the wrong type records a failed evaluation', async () => {
   const measurements: Record<string, unknown>[] = [];
   const meterProvider = { getMeter: () => ({
@@ -379,7 +413,7 @@ test('a remote result with the wrong type records a failed evaluation', async ()
     } }),
     createHistogram: () => ({ record() {} }),
   }) } as unknown as MeterProvider;
-  const result = { key: 'checkout', value: 'blue', variant: 'B', reason: 'SPLIT' };
+  const result = { key: 'checkout', value: 'blue', variant: 'B', reason: 'SPLIT', metadata: { 'gfeature.flag_version': 'R5' } };
   const provider = makeProvider({
     project: 'demo', environment: 'web', endpoint: 'https://flags.example.test', mode: Mode.RemoteOfrep,
     disableRemoteHealthCheck: true, disableSse: true, telemetry: { meterProvider },
@@ -390,6 +424,9 @@ test('a remote result with the wrong type records a failed evaluation', async ()
     await provider.initialize(context);
     const evaluation = await provider.resolveBooleanEvaluation('checkout', false, context, logger);
     assert.equal(evaluation.errorCode, 'TYPE_MISMATCH');
+    assert.equal(measurements[0]?.['gfeature.fallback_boolean'], false);
+    assert.equal(measurements[0]?.gfeature_flag_version, 'R5');
+    assert.equal(measurements[0]?.['gfeature.fallback_variant'], undefined);
     assert.deepEqual(measurements.map((m) => [m['gfeature.outcome'], m['gfeature.error_code'], m['feature_flag.result.variant']]), [
       ['error', 'TYPE_MISMATCH', ''],
     ]);

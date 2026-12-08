@@ -28,6 +28,11 @@ export interface RuntimeEvents {
 
 interface StreamCheckpoint { cache: CacheState; authority: number }
 
+// RFC 9110 entity-tag syntax. Preserve legacy unquoted snapshot tags verbatim.
+function tagForWeakComparison(tag: string): string {
+  return /^W\/"[!\x23-\x7e\x80-\xff]*"$/.test(tag) ? tag.slice(2) : tag;
+}
+
 export class SnapshotRuntime {
   readonly transport: Transport;
   readonly logger;
@@ -140,7 +145,7 @@ export class SnapshotRuntime {
   readyForEvaluation(): boolean { return this.initialized && !this.closed; }
   isClosed(): boolean { return this.closed; }
 
-  async evaluate<T extends JsonValue>(flagKey: string, defaultValue: T, context: JsonObject): Promise<Resolution<T>> {
+  async evaluate<T extends JsonValue>(flagKey: string, defaultValue: T, context: JsonObject, failure?: Resolution<T>): Promise<Resolution<T>> {
     if (!this.readyForEvaluation()) return errorResolution(defaultValue, 'PROVIDER_NOT_READY', 'provider is not initialized');
     try { await this.syncCacheState(); }
     catch { return errorResolution(defaultValue, 'PROVIDER_NOT_READY', 'snapshot cache state is unavailable'); }
@@ -154,7 +159,8 @@ export class SnapshotRuntime {
       const age = wallAge < 0 ? monoAge : Math.max(wallAge, monoAge);
       if (age < 0 || age > this.config.maxStaleMs) return errorResolution(defaultValue, 'GENERAL', 'snapshot exceeded max stale duration');
     }
-    const result = snapshot.evaluate(flagKey, defaultValue, context);
+    const result = failure ?? snapshot.evaluate(flagKey, defaultValue, context);
+    if (result.errorCode) snapshot.annotateFallback(flagKey, result);
     if (this.stale && !result.errorCode) result.reason = 'STALE';
     if (this.loadedAt) result.metadata['gfeature.snapshot_age_ms'] = Math.max(0, Date.now() - this.loadedAt.getTime());
     return result;
@@ -273,7 +279,7 @@ export class SnapshotRuntime {
     if (!sameCacheState(state, this.cacheState)) throw new Error('snapshot request superseded by cache invalidation');
     const responseEtag = response.headers.get('etag');
     if (response.status === 304) {
-      if (!current?.etag || (responseEtag && responseEtag !== current.etag)) {
+      if (!current?.etag || (responseEtag && tagForWeakComparison(responseEtag) !== tagForWeakComparison(current.etag))) {
         throw new Error('snapshot endpoint returned 304 without a matching conditional request');
       }
       this.markRefreshSuccess(current.revision, SnapshotSource.Endpoint, emitEvents);
@@ -292,7 +298,7 @@ export class SnapshotRuntime {
     const candidate = Snapshot.fromJson(response.body);
     candidate.verifyDeliveredIntegrity({}, this.config.requireSignedSnapshots);
     this.verifyScope(candidate);
-    if (responseEtag && responseEtag !== candidate.etag) throw new Error('snapshot response ETag does not match the signed document');
+    if (responseEtag && tagForWeakComparison(responseEtag) !== tagForWeakComparison(candidate.etag)) throw new Error('snapshot response ETag does not match the signed document');
     if (candidate.revision <= this.emptyFloor) {
       throw new Error(`snapshot revision ${candidate.revision} is at or below empty-view revision ${this.emptyFloor}`);
     }

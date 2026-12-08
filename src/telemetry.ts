@@ -14,7 +14,8 @@ import type { EvaluationDetails, FlagValue, Hook, HookContext } from '@openfeatu
 import type { ResolvedConfig } from './config.js';
 import type { Resolution } from './types.js';
 import { DataKitMeter } from './datakit-metrics.js';
-import { metadataAttributes, metricMetadataKeys } from './evaluation-metadata.js';
+import { decisionContexts, decisionHints } from './decision-observation.js';
+import { localFallbackVariants, metadataAttributes, metricMetadataKeys } from './evaluation-metadata.js';
 import { VERSION } from './version.js';
 
 const NAME = 'gfeature-node';
@@ -36,6 +37,9 @@ export class Telemetry {
   readonly enabled: boolean;
   readonly metricsConfigured: boolean;
   readonly direct: DataKitMeter | undefined;
+  // OpenFeature preserves the provider metadata on resolver errors, including
+  // empty metadata. A pre-resolution status failure has a fresh metadata object.
+  private readonly recordedErrors = new WeakSet<object>();
   private readonly base: Attributes;
   private readonly metricKeys: ReadonlySet<string>;
   private readonly tracer;
@@ -77,18 +81,23 @@ export class Telemetry {
     this.tracking = meter.createCounter('gfeature.tracking.events');
   }
 
-  async evaluation<T>(flagKey: string, evaluate: () => Promise<Resolution<T>>): Promise<Resolution<T>> {
-    if (!this.enabled) return evaluate();
+  async evaluation<T>(flagKey: string, defaultValue: T, evaluate: () => Promise<Resolution<T>>, invocation?: object, startTime?: number): Promise<Resolution<T>> {
+    if (!this.enabled || (invocation && decisionContexts.has(invocation))) return evaluate();
     const started = performance.now();
     const attributes = { ...this.base, 'gfeature.flag_key': flagKey, 'feature_flag.key': flagKey };
-    const span = this.tracer.startSpan('gfeature.evaluate', { attributes });
+    const span = this.tracer.startSpan('gfeature.evaluate', { attributes, ...(startTime !== undefined && { startTime }) });
     return context.with(trace.setSpan(context.active(), span), async () => {
       let result: Resolution<T> | undefined;
       try { result = await evaluate(); return result; }
       finally {
         const errorCode = result ? result.errorCode : 'GENERAL';
         const outcome = errorCode ? 'error' : 'success';
+        if (result?.errorCode === 'PROVIDER_NOT_READY' || result?.errorCode === 'PROVIDER_FATAL') this.recordedErrors.add(result.metadata);
+        const fallback = result ? result.value : defaultValue;
+        const fallbackVariant = result?.errorCode ? localFallbackVariants.get(result.metadata) : undefined;
         const final = {
+          ...(errorCode && typeof fallback === 'boolean' ? { 'gfeature.fallback_boolean': fallback } : {}),
+          ...(fallbackVariant !== undefined ? { 'gfeature.fallback_variant': fallbackVariant } : {}),
           ...attributes,
           'gfeature.outcome': outcome,
           'gfeature.reason': result?.reason ?? 'ERROR',
@@ -100,7 +109,7 @@ export class Telemetry {
         const metricAttrs = { ...final, ...metadataAttributes(result?.metadata, this.metricKeys) };
         const eventAttrs = { ...final, ...metadataAttributes(result?.metadata) };
         this.evaluations.add(1, metricAttrs);
-        this.evaluationDuration.record(performance.now() - started, metricAttrs);
+        this.evaluationDuration.record((startTime === undefined ? performance.now() - started : Math.max(0, Date.now() - startTime)), metricAttrs);
         const log = { body: 'gfeature.evaluate', severityNumber: SeverityNumber.INFO, attributes: eventAttrs, context: trace.setSpan(context.active(), span) };
         const stableLogger = stableLogs.getLogger(NAME, VERSION);
         if (stableLogger.enabled(log)) {
@@ -115,6 +124,24 @@ export class Telemetry {
         span.end();
       }
     });
+  }
+
+  async recordDecision(context: HookContext, details: EvaluationDetails<FlagValue>, started: number): Promise<void> {
+    await this.evaluation(context.flagKey, context.defaultValue, async () => ({
+      value: details.value, reason: details.errorCode ? 'ERROR' : details.reason ?? 'UNKNOWN',
+      metadata: details.flagMetadata,
+      ...(details.errorCode ? { errorCode: details.errorCode } : details.variant !== undefined && { variant: details.variant }),
+      ...(details.errorMessage !== undefined && { errorMessage: details.errorMessage }),
+    }), undefined, started);
+  }
+
+  async recordShortCircuit(context: HookContext, details: EvaluationDetails<FlagValue>): Promise<void> {
+    const code = details.errorCode;
+    if ((code === 'PROVIDER_NOT_READY' || code === 'PROVIDER_FATAL') && !this.recordedErrors.has(details.flagMetadata)) {
+      await this.evaluation(context.flagKey, context.defaultValue, async () => ({
+        value: details.value, reason: 'ERROR', errorCode: code, metadata: {},
+      }));
+    }
   }
 
   async operation<T>(name: string, operation: () => Promise<T>): Promise<T> {
@@ -163,9 +190,29 @@ export class Telemetry {
 }
 
 export class TelemetryHook implements Hook {
+  private readonly resolved = new WeakSet<HookContext>();
   constructor(private readonly telemetry: Telemetry) {}
-  before(context: HookContext): void { this.telemetry.recordHook('before', context.flagKey); }
-  after(context: HookContext, _details: EvaluationDetails<FlagValue>): void { this.telemetry.recordHook('after', context.flagKey); }
+  before(context: HookContext, hints?: object): void {
+    this.telemetry.recordHook('before', context.flagKey);
+    const read = hints && decisionHints.get(hints);
+    if (read) {
+      decisionContexts.add(context.context);
+      read.first ??= this.telemetry;
+    }
+  }
+  after(context: HookContext, _details: EvaluationDetails<FlagValue>): void {
+    this.resolved.add(context);
+    this.telemetry.recordHook('after', context.flagKey);
+  }
   error(context: HookContext, error: unknown): void { this.telemetry.recordHook('error', context.flagKey, error); }
-  finally(context: HookContext): void { this.telemetry.recordHook('finally', context.flagKey); }
+  finally(context: HookContext, details: EvaluationDetails<FlagValue>, hints?: object): void | Promise<void> {
+    this.telemetry.recordHook('finally', context.flagKey);
+    const read = hints && decisionHints.get(hints);
+    if (read) {
+      read.first ??= this.telemetry;
+      read.candidates.set(details.flagMetadata, this.telemetry);
+      return;
+    }
+    if (!this.resolved.has(context)) return this.telemetry.recordShortCircuit(context, details);
+  }
 }

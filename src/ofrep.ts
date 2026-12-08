@@ -31,19 +31,25 @@ export class OfrepClient {
       if (response.status === 404) return errorResolution(defaultValue, 'FLAG_NOT_FOUND', 'flag was not found');
       return errorResolution(defaultValue, 'PARSE_ERROR', message(error));
     }
+    const failure = (code: string, message: string): Resolution<T> => {
+      const resolution = errorResolution(defaultValue, code, message);
+      const version = isObject(result.metadata) ? result.metadata['gfeature.flag_version'] : undefined;
+      if (result.key === flagKey && typeof version === 'string') resolution.metadata['gfeature.flag_version'] = version;
+      return resolution;
+    };
     const errorCode = remoteErrorCode(result);
-    if (errorCode instanceof Error) return errorResolution(defaultValue, 'PARSE_ERROR', errorCode.message);
+    if (errorCode instanceof Error) return failure('PARSE_ERROR', errorCode.message);
     if (response.status < 200 || response.status >= 300 || errorCode) {
-      return errorResolution(defaultValue, errorCode ?? 'GENERAL', String(result.errorDetails ?? `remote evaluation returned HTTP ${response.status}`));
+      return failure(errorCode ?? 'GENERAL', String(result.errorDetails ?? `remote evaluation returned HTTP ${response.status}`));
     }
-    if (result.key !== flagKey) return errorResolution(defaultValue, 'PARSE_ERROR', 'remote evaluation returned an invalid flag key');
+    if (result.key !== flagKey) return failure('PARSE_ERROR', 'remote evaluation returned an invalid flag key');
     const hasValue = result.value !== undefined;
     if (!hasValue && (result.variant != null || !['', 'DEFAULT', 'UNKNOWN'].includes(String(result.reason ?? '')))) {
-      return errorResolution(defaultValue, 'PARSE_ERROR', 'remote evaluation selected a result without a value');
+      return failure('PARSE_ERROR', 'remote evaluation selected a result without a value');
     }
     if (hasValue) {
       try { validateJsonValue(result.value, 'remote value'); }
-      catch (error) { return errorResolution(defaultValue, 'PARSE_ERROR', message(error)); }
+      catch (error) { return failure('PARSE_ERROR', message(error)); }
     }
     const value = hasValue ? result.value : defaultValue;
     return {

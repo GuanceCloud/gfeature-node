@@ -10,7 +10,7 @@ test('a read emits one log through an enabled application logger', async () => {
   let legacyEnabled = true;
   const records: string[] = [];
   const telemetry = new Telemetry(resolveConfig({ endpoint: 'http://localhost', project: 'demo', environment: 'test' }));
-  const read = () => telemetry.evaluation('checkout', async () => ({
+  const read = () => telemetry.evaluation('checkout', false, async () => ({
     value: false, reason: 'STATIC', metadata: {},
   }));
   try {

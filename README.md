@@ -3,10 +3,10 @@
 `@cloudcare/gfeature-node` is the Node.js OpenFeature Provider for the
 GFeature snapshot and OFREP contracts. It requires Node.js 20 or later.
 
-Download the v0.6.0 source, then run the commands below from its root.
+Download the v0.7.0 source, then run the commands below from its root.
 
 ```sh
-git clone --branch v0.6.0 --depth 1 https://github.com/GuanceCloud/gfeature-node.git
+git clone --branch v0.7.0 --depth 1 https://github.com/GuanceCloud/gfeature-node.git
 cd gfeature-node
 ```
 
@@ -20,7 +20,7 @@ npm pack --pack-destination "$pack_dir"
 In the same shell, change to your application directory and install the tarball:
 
 ```sh
-npm install "$pack_dir"/cloudcare-gfeature-node-0.6.0.tgz @openfeature/server-sdk@1.22.0
+npm install "$pack_dir"/cloudcare-gfeature-node-0.7.0.tgz @openfeature/server-sdk@1.22.0
 ```
 
 For OTel export, initialize Beacon or an OpenTelemetry SDK before creating the GFeature
