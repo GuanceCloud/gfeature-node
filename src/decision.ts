@@ -29,26 +29,26 @@ export async function getBooleanDecision(
   client: Client, flagKey: Parameters<Client['getBooleanDetails']>[0], { value, branch }: DecisionDefault<boolean>,
   context?: EvaluationContext, options?: FlagEvaluationOptions,
 ): Promise<Decision<boolean>> {
-  return decision(await client.getBooleanDetails(flagKey, value, context, decisionOptions(options)), value, branch);
+  return decision(await client.getBooleanDetails(flagKey, value, context, decisionOptions(client, options)), value, branch);
 }
 
 export async function getStringDecision(
   client: Client, flagKey: Parameters<Client['getStringDetails']>[0], { value, branch }: DecisionDefault<string>,
   context?: EvaluationContext, options?: FlagEvaluationOptions,
 ): Promise<Decision<string>> {
-  return decision(await client.getStringDetails(flagKey, value, context, decisionOptions(options)), value, branch);
+  return decision(await client.getStringDetails(flagKey, value, context, decisionOptions(client, options)), value, branch);
 }
 
 export async function getNumberDecision(
   client: Client, flagKey: Parameters<Client['getNumberDetails']>[0], { value, branch }: DecisionDefault<number>,
   context?: EvaluationContext, options?: FlagEvaluationOptions,
 ): Promise<Decision<number>> {
-  return decision(await client.getNumberDetails(flagKey, value, context, decisionOptions(options)), value, branch);
+  return decision(await client.getNumberDetails(flagKey, value, context, decisionOptions(client, options)), value, branch);
 }
 
 export async function getObjectDecision(
   client: Client, flagKey: Parameters<Client['getObjectDetails']>[0], { value, branch }: DecisionDefault<JsonValue>,
   context?: EvaluationContext, options?: FlagEvaluationOptions,
 ): Promise<Decision<JsonValue>> {
-  return decision(await client.getObjectDetails(flagKey, value, context, decisionOptions(options)), value, branch);
+  return decision(await client.getObjectDetails(flagKey, value, context, decisionOptions(client, options)), value, branch);
 }

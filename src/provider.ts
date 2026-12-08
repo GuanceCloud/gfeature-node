@@ -22,6 +22,7 @@ import { matchesRuntimeType } from './validation.js';
 import { errorResolution } from './resolution.js';
 import { SnapshotRuntime } from './runtime.js';
 import { Telemetry, TelemetryHook } from './telemetry.js';
+import { decisionReporters } from './decision-observation.js';
 import {
   Mode,
   type Diagnostics,
@@ -131,6 +132,7 @@ export class GFeatureProvider implements Provider {
   constructor(config: GFeatureConfig) {
     this.config = resolveProviderConfig(config);
     this.telemetry = new Telemetry(this.config);
+    if (this.telemetry.enabled) decisionReporters.set(this, this.telemetry);
     this.hooks = this.telemetry.enabled ? [new TelemetryHook(this.telemetry)] : [];
     this.runtime = new SnapshotRuntime(this.config, this.telemetry, {
       stale: (message) => this.events.emit(ProviderEvents.Stale, { message }),

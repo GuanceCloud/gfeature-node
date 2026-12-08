@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { OpenFeature, FirstSuccessfulStrategy, MultiProvider, NOOP_PROVIDER } from '@openfeature/server-sdk';
 import type { MeterProvider } from '@opentelemetry/api';
-import { Mode, getBooleanDecision, getStringDecision } from '../src/index.js';
+import { Mode, getBooleanDecision, getStringDecision, type TrackingEvent } from '../src/index.js';
 import { makeProvider } from './metrics-fixture.js';
 
 const ROOT = new URL('../../', import.meta.url);
@@ -43,29 +43,41 @@ for (const mode of [Mode.LocalSnapshot, Mode.RemoteOfrep]) {
 
 test('a decision reports only the final client outcome, including composite reads and hook errors', async () => {
   const counts: string[][] = [];
-  const meterProvider = { getMeter: () => ({
+  const meter = (provider: string) => ({ getMeter: () => ({
     createCounter: (name: string) => ({ add(n: number, a: Record<string, string>) {
-      if (name === 'gfeature.evaluations' && n > 0) counts.push([a['gfeature.outcome']!, a['feature_flag.result.variant']!]);
+      if (name === 'gfeature.evaluations' && n > 0) counts.push([provider, a['gfeature.outcome']!, a['feature_flag.result.variant']!]);
     } }),
     createHistogram: () => ({ record() {} }),
-  }) } as unknown as MeterProvider;
-  const base = { project: 'rollout', environment: 'test', telemetry: { meterProvider } };
+  }) } as unknown as MeterProvider);
+  const events: TrackingEvent[] = [];
+  const base = { project: 'rollout', environment: 'test', trackingHandler: (event: TrackingEvent) => { events.push(event); } };
   const snapshot = JSON.parse(await readFile(new URL('testdata/evaluator-rollout/snapshot.json', ROOT), 'utf8'));
-  const first = makeProvider({ ...base, initialSnapshot: { ...snapshot, flags: { zero: snapshot.flags.zero } } });
-  const second = makeProvider({ ...base, initialSnapshot: snapshot });
+  const first = makeProvider({ ...base, telemetry: { meterProvider: meter('primary') }, initialSnapshot: { ...snapshot, flags: { zero: snapshot.flags.zero } } });
+  const second = makeProvider({ ...base, telemetry: { meterProvider: meter('backup') }, initialSnapshot: snapshot });
   await OpenFeature.setProviderAndWait(new MultiProvider([{ provider: first }, { provider: second }], new FirstSuccessfulStrategy()));
   const client = OpenFeature.getClient();
   try {
-    const ok = await getStringDecision(client, 'version-targeting', { value: 'default' });
+    const user = { targetingKey: 'buyer' };
+    const ok = await getStringDecision(client, 'version-targeting', { value: 'default' }, user);
     assert.equal(ok.branchKey, 'control');
+    if (ok.variant) client.track('exposure', user, { variant: ok.variant });
+    const early = await getStringDecision(client, 'version-targeting', { value: 'default', branch: 'safe' }, user, {
+      hooks: [{ before() { throw new Error('invalid business context'); } }],
+    });
+    assert.deepEqual([early.value, early.errorCode, early.variant, early.branchKey, early.branchSource],
+      ['default', 'GENERAL', undefined, 'safe', 'caller']);
+    if (early.variant) client.track('exposure', user, { variant: early.variant });
+    client.track('paid', user, { value: 19 });
+    assert.deepEqual(counts, [['backup', 'success', 'control'], ['primary', 'error', '']]);
     const rejected = await getStringDecision(client, 'version-targeting', { value: 'default', branch: 'safe' }, {}, {
       hooks: [{ after() { throw new Error('application rejected result'); } }],
     });
     assert.deepEqual([rejected.reason, rejected.variant, rejected.branchKey, rejected.branchSource], ['ERROR', undefined, 'safe', 'caller']);
     const missing = await getStringDecision(client, 'missing', { value: 'default' });
     assert.equal(missing.branchSource, 'none');
-    assert.deepEqual(counts, [['success', 'control'], ['error', ''], ['error', '']]);
+    assert.deepEqual(counts.map(([_, ...outcome]) => outcome), [['success', 'control'], ['error', ''], ['error', ''], ['error', '']]);
   } finally { await OpenFeature.close(); }
+  assert.deepEqual(events.map(e => [e.name, e.attributes.variant]), [['exposure', 'control'], ['paid', undefined]]);
 });
 
 test('a successful result without a variant has no application branch', async () => {
