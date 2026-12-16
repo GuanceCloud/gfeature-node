@@ -58,6 +58,9 @@ test('a decision reports only the final client outcome, including composite read
   const client = OpenFeature.getClient();
   try {
     const user = { targetingKey: 'buyer' };
+    const ordinary = await client.getStringDetails('version-targeting', 'default', user);
+    assert.equal(ordinary.variant, 'control');
+    assert.deepEqual(counts.splice(0), [['primary', 'error', ''], ['backup', 'success', 'control']]);
     const ok = await getStringDecision(client, 'version-targeting', { value: 'default' }, user);
     assert.equal(ok.branchKey, 'control');
     if (ok.variant) client.track('exposure', user, { variant: ok.variant });

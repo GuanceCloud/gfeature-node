@@ -3,10 +3,10 @@
 `@cloudcare/gfeature-node` is the Node.js OpenFeature Provider for the
 GFeature snapshot and OFREP contracts. It requires Node.js 20 or later.
 
-Download the v0.8.0 source, then run the commands below from its root.
+Download the v1.0.0 source, then run the commands below from its root.
 
 ```sh
-git clone --branch v0.8.0 --depth 1 https://github.com/GuanceCloud/gfeature-node.git
+git clone --branch v1.0.0 --depth 1 https://github.com/GuanceCloud/gfeature-node.git
 cd gfeature-node
 ```
 
@@ -20,7 +20,7 @@ npm pack --pack-destination "$pack_dir"
 In the same shell, change to your application directory and install the tarball:
 
 ```sh
-npm install "$pack_dir"/cloudcare-gfeature-node-0.8.0.tgz @openfeature/server-sdk@1.22.0
+npm install "$pack_dir"/cloudcare-gfeature-node-1.0.0.tgz @openfeature/server-sdk@1.22.0
 ```
 
 For OTel export, initialize Beacon or an OpenTelemetry SDK before creating the GFeature
@@ -188,6 +188,12 @@ With `FirstSuccessfulStrategy`, registration succeeds when at least one child
 initializes. These registration and tracking rules also apply to nested
 primary and backup groups. A GFeature provider shared by multiple bindings
 stays open until the last binding closes.
+
+With a MultiProvider, ordinary OpenFeature getters count each GFeature provider
+attempt. If the primary misses a flag and the backup succeeds, the two providers
+report one error and one success. To count the final outcome once, use a decision
+helper such as `getStringDecision(client, flagKey, { value: 'default' }, context)`.
+In that example only the backup reports a success.
 
 For A/B reporting, repeated evaluations by the same user each increment
 `gfeature.evaluations`. Each `track` call that reaches the provider increments

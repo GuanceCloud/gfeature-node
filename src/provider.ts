@@ -275,6 +275,7 @@ export class GFeatureProvider implements Provider {
   }
 
   diagnostics(): Diagnostics { return this.runtime.diagnostics(); }
+  /** @deprecated Always fails. Signing keys are unsupported for checksum-only delivery. */
   updateTrustedSigningKeys(keys: Record<string, TrustedKey>): void { this.runtime.updateTrustedSigningKeys(keys); }
 
   private async resolveTyped<T extends JsonValue>(flagKey: string, defaultValue: T, context: EvaluationContext, type: string): Promise<ResolutionDetails<T>> {

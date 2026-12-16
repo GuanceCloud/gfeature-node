@@ -298,7 +298,7 @@ export class SnapshotRuntime {
     const candidate = Snapshot.fromJson(response.body);
     candidate.verifyDeliveredIntegrity({}, this.config.requireSignedSnapshots);
     this.verifyScope(candidate);
-    if (responseEtag && tagForWeakComparison(responseEtag) !== tagForWeakComparison(candidate.etag)) throw new Error('snapshot response ETag does not match the signed document');
+    if (responseEtag && tagForWeakComparison(responseEtag) !== tagForWeakComparison(candidate.etag)) throw new Error('snapshot response ETag does not match the snapshot document');
     if (candidate.revision <= this.emptyFloor) {
       throw new Error(`snapshot revision ${candidate.revision} is at or below empty-view revision ${this.emptyFloor}`);
     }
